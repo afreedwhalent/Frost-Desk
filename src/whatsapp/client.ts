@@ -1,3 +1,4 @@
+import { permitted } from "../demo.js";
 import { z } from "zod";
 
 import { env } from "../config/env.js";
@@ -24,6 +25,36 @@ export async function enqueue(
       ? "marketing"
       : "utility"
     : "service";
+  // Keep marketing metadata for STOP and rating handling, but only send
+  // requested previews inside the tester's active service window.
+  if (env.DEMO_MODE && body.type === "template") {
+    const [occasion, flavor] = body.template.components[0].parameters.map(
+      (p) => p.text,
+    );
+    if (name === "review_request_marketing")
+      body = {
+        type: "text",
+        text: {
+          body:
+            "Demo review • How was your " +
+            flavor +
+            " cake? Reply RATE 1 to RATE 5. STOP unsubscribes.",
+        },
+      };
+    else if (name === "celebration_reminder_marketing")
+      body = {
+        type: "text",
+        text: {
+          body:
+            "Demo reminder preview • Your " +
+            occasion +
+            " is coming up! Last time you chose " +
+            flavor +
+            ". Preview offer: 10% off. STOP unsubscribes.",
+        },
+      };
+    else throw Error("Unexpected demo template");
+  }
   const payload: Payload = { messaging_product: "whatsapp", to: r.to, ...body };
   const result = await db.query(
     `INSERT INTO outbound_messages(bakery_id,customer_id,order_id,idempotency_key,message_type,template_name,payload,reminder_year,dry_run,offer_until)
@@ -59,6 +90,11 @@ export async function send(
   payload: Payload,
   last: Date | null,
 ): Promise<Result> {
+  if (
+    env.DEMO_MODE &&
+    (!permitted(phone, payload.to) || payload.type === "template")
+  )
+    return { error: "DEMO_BLOCKED" };
   if (
     payload.type !== "template" &&
     (!last || Date.now() - last.getTime() >= 86400000)

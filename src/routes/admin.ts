@@ -18,6 +18,10 @@ export const admin = Router(),
   jobs = Router();
 admin.use(bearer(env.ADMIN_API_KEY));
 jobs.use(bearer(env.CRON_SECRET));
+if (env.DEMO_MODE)
+  jobs.use((_req, res) => {
+    res.sendStatus(403);
+  });
 const status = z.enum([
   "PENDING_ADVANCE",
   "CONFIRMED",

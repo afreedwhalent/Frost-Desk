@@ -158,6 +158,11 @@ const transition = z.strictObject({
 export const changeOrder: RequestHandler = async (req, res) => {
   const id = z.uuid().parse(req.params.id);
   const q = transition.parse(req.body);
+  if (env.DEMO_MODE && q.status === "CONFIRMED") {
+    if (q.received_inr !== undefined || q.payment_reference !== undefined)
+      return void res.sendStatus(400);
+    q.payment_reference = "DEMO-" + id;
+  }
   const a: Actor = res.locals.actor ?? {
     bakery: z.uuid().parse(q.bakery_id),
     role: "admin",
@@ -180,7 +185,7 @@ export const changeOrder: RequestHandler = async (req, res) => {
       if (
         order.status !== "PENDING_ADVANCE" ||
         !q.payment_reference ||
-        q.received_inr !== Number(order.advance_amount_inr)
+        (!env.DEMO_MODE && q.received_inr !== Number(order.advance_amount_inr))
       )
         return;
     } else if (q.status === "DELIVERED") {
@@ -200,11 +205,9 @@ export const changeOrder: RequestHandler = async (req, res) => {
     return updated.rows[0];
   });
   if (!result)
-    return void res
-      .status(409)
-      .json({
-        error: "Check order status, bank reference and exact advance amount.",
-      });
+    return void res.status(409).json({
+      error: "Check order status, bank reference and exact advance amount.",
+    });
   res.json({
     id,
     status: result.status,
@@ -216,6 +219,8 @@ export const changeOrder: RequestHandler = async (req, res) => {
 export const shop = Router();
 shop.use(async (req, res, next) => {
   const key = req.get("authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+  if (env.DEMO_MODE && (!key || !equal(key, env.DEMO_ACCESS_KEY!)))
+    return void res.sendStatus(401);
   if (!key || equal(key, env.ADMIN_API_KEY)) return void res.sendStatus(401);
   const a = (
     await pool.query(
@@ -245,7 +250,14 @@ shop.get("/orders", async (req, res) => {
       [a.bakery, q.status, q.offset],
     )
   ).rows;
-  res.json({ name: a.name, role: a.role, orders, dryRun: env.DRY_RUN });
+  res.json({
+    name: a.name,
+    role: a.role,
+    orders,
+    demo: env.DEMO_MODE,
+    paired: Boolean(env.DEMO_PHONE),
+    dryRun: env.DRY_RUN,
+  });
 });
 shop.get("/activity", async (_req, res) => {
   const a = res.locals.actor;

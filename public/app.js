@@ -32,7 +32,7 @@ async function api(path, body) {
     );
   return response.json();
 }
-function card(o, role) {
+function card(o, role, demo) {
   const article = document.createElement("article");
   function add(tag, value) {
     const node = document.createElement(tag);
@@ -85,7 +85,7 @@ function card(o, role) {
         return input;
       }
       let amount, reference;
-      if (status === "CONFIRMED") {
+      if (!demo && status === "CONFIRMED") {
         amount = field(
           "Check your bank statement. Advance credited (₹)",
           "number",
@@ -129,7 +129,8 @@ function card(o, role) {
   }
   if (o.status === "CONFIRMED") action("Mark delivered", "DELIVERED");
   if (role === "owner") {
-    if (o.status === "PENDING_ADVANCE") action("Confirm payment", "CONFIRMED");
+    if (o.status === "PENDING_ADVANCE")
+      action(demo ? "Simulate payment" : "Confirm payment", "CONFIRMED");
     if (["PENDING_ADVANCE", "CONFIRMED"].includes(o.status))
       action("Cancel order", "CANCELLED");
   }
@@ -148,8 +149,21 @@ async function load() {
     el("login").hidden = true;
     el("desk").hidden = el("out").hidden = false;
     el("title").textContent =
-      data.name + " · " + data.role + (data.dryRun ? " · Dry run" : " · Live");
-    el("cards").replaceChildren(...data.orders.map((o) => card(o, data.role)));
+      data.name +
+      " · " +
+      data.role +
+      (data.demo
+        ? " · No real payments"
+        : data.dryRun
+          ? " · Dry run"
+          : " · Live");
+    if (data.demo)
+      el("notice").textContent = data.paired
+        ? "Send Hi on WhatsApp. Choose Confirm + updates. After simulated payment and delivery, send REVIEW or REMIND in the chat."
+        : "Replies locked. Set DEMO_PHONE in Render to your verified recipient number including country code, digits only.";
+    el("cards").replaceChildren(
+      ...data.orders.map((o) => card(o, data.role, data.demo)),
+    );
     if (!data.orders.length)
       el("cards").textContent = "No orders on this page.";
     el("prev").disabled = !offset;

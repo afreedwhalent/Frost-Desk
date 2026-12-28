@@ -1,7 +1,14 @@
 import { Pool, type PoolClient } from "pg";
 import { env } from "./config/env.js";
+export const demoSchema =
+  env.NODE_ENV === "test"
+    ? "demo_test_" + crypto.randomUUID().replaceAll("-", "")
+    : "frost_demo";
+const uri = new URL(env.DATABASE_URL);
+if (env.DEMO_MODE)
+  uri.searchParams.set("options", "-c search_path=" + demoSchema);
 export const pool = new Pool({
-  connectionString: env.DATABASE_URL,
+  connectionString: env.DEMO_MODE ? uri.href : env.DATABASE_URL,
   connectionTimeoutMillis: 4000,
   statement_timeout: 10000,
 });

@@ -25,6 +25,15 @@ const schema = z
       .default("v27.0"),
     ADMIN_API_KEY: key,
     CRON_SECRET: key,
+    DEMO_MODE: flag.prefault("false"),
+    DEMO_PHONE: z
+      .string()
+      .regex(/^[1-9]\d{6,14}$/)
+      .optional(),
+    DEMO_ACCESS_KEY: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     DRY_RUN: flag.prefault("true"),
     CRON_ENABLED: flag.prefault("false"),
     PRICES_INR: z
@@ -39,6 +48,24 @@ const schema = z
       })
       .pipe(prices),
   })
+  .refine(
+    (v) =>
+      v.DEMO_MODE
+        ? Boolean(
+            !v.DRY_RUN &&
+            !v.CRON_ENABLED &&
+            v.DEMO_ACCESS_KEY &&
+            ![
+              v.ADMIN_API_KEY,
+              v.CRON_SECRET,
+              v.META_APP_SECRET,
+              v.WA_TOKEN,
+              v.WA_VERIFY_TOKEN,
+            ].includes(v.DEMO_ACCESS_KEY),
+          )
+        : !v.DEMO_PHONE && !v.DEMO_ACCESS_KEY,
+    "Demo requires a separate DEMO_ACCESS_KEY, DRY_RUN=false and CRON_ENABLED=false. Remove demo settings outside demo mode.",
+  )
   .refine(
     (v) => v.DRY_RUN || v.WA_TOKEN.length >= 16,
     "WA_TOKEN required for live sends",
@@ -64,7 +91,10 @@ export function readConfig(source: NodeJS.ProcessEnv) {
       value.endsWith(value[0])
     )
       value = value.slice(1, -1).trim();
-    if (value && ["DRY_RUN", "CRON_ENABLED", "NODE_ENV"].includes(name))
+    if (
+      value &&
+      ["DEMO_MODE", "DRY_RUN", "CRON_ENABLED", "NODE_ENV"].includes(name)
+    )
       value = value.toLowerCase();
     if (value && name === "WA_API_VERSION" && /^\d+\.\d+$/.test(value))
       value = "v" + value;
@@ -74,6 +104,9 @@ export function readConfig(source: NodeJS.ProcessEnv) {
   const parsed = schema.safeParse(values);
   if (!parsed.success) {
     const hints: Record<string, string> = {
+      DEMO_PHONE: "international digits without + or spaces",
+      DEMO_ACCESS_KEY: "64 lowercase hexadecimal characters",
+      DEMO_MODE: "use true or false",
       DATABASE_URL: "use a PostgreSQL connection URI",
       PRICES_INR: "use a JSON object of flavor names and integer prices per kg",
       DRY_RUN: "use true or false",

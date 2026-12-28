@@ -1,3 +1,4 @@
+import { permitted, demoSender } from "../demo.js";
 import { track } from "../background.js";
 import express from "express";
 import { env } from "../config/env.js";
@@ -21,6 +22,7 @@ import {
   type Draft,
 } from "../flows/cakeOrderFsm.js";
 type Bakery = {
+  phone_number_id: string;
   id: string;
   name: string;
   baker_group_number: string;
@@ -51,6 +53,7 @@ function content(m: Message) {
   }
 }
 async function receive(db: DB, b: Bakery, m: Message, name?: string) {
+  if (env.DEMO_MODE && !permitted(b.phone_number_id, m.from)) return;
   const inserted = await db.query(
     "INSERT INTO webhook_events(bakery_id,wamid,event_type) VALUES($1,$2,'message') ON CONFLICT DO NOTHING",
     [b.id, m.id],
@@ -91,6 +94,15 @@ async function receive(db: DB, b: Bakery, m: Message, name?: string) {
   const r = { bakery: b.id, customer, to: m.from || m.from_user_id! };
   let text = content(m);
   const key = "reply:" + m.id;
+  if (env.DEMO_MODE && /^help$/i.test(text))
+    return enqueue(
+      db,
+      r,
+      key,
+      say(
+        "Frost Bakery demo. No money changes hands. RESTART starts a new order. After delivery, send REVIEW or REMIND to try follow-ups.",
+      ),
+    );
   if (/^help$|^human$/i.test(text))
     return enqueue(
       db,
@@ -133,6 +145,34 @@ async function receive(db: DB, b: Bakery, m: Message, name?: string) {
           ? "Subscribed to review and celebration offers. Reply STOP to unsubscribe."
           : "Unsubscribed from review and celebration offers.",
       ),
+    );
+  }
+  if (env.DEMO_MODE && /^(review|remind)$/i.test(text)) {
+    const [order] = (
+      await db.query(
+        `SELECT o.id,o.flavor,o.occasion FROM orders o JOIN customers c ON c.id=o.customer_id AND c.bakery_id=o.bakery_id WHERE o.bakery_id=$1 AND o.customer_id=$2 AND o.status='DELIVERED' AND c.marketing_opt_in ORDER BY o.delivered_at DESC LIMIT 1`,
+        [b.id, customer],
+      )
+    ).rows;
+    if (!order)
+      return enqueue(
+        db,
+        r,
+        key,
+        say("First mark a demo order delivered and opt in with SUBSCRIBE."),
+      );
+    return enqueue(
+      db,
+      { ...r, order: order.id },
+      key,
+      /^review$/i.test(text)
+        ? template("review_request_marketing", b.name, order.flavor)
+        : template(
+            "celebration_reminder_marketing",
+            order.occasion,
+            order.flavor,
+            b.name,
+          ),
     );
   }
   const {
@@ -192,9 +232,11 @@ async function receive(db: DB, b: Bakery, m: Message, name?: string) {
         r,
         key,
         say(
-          +rating[2] >= 4
-            ? "Thank you! Share your experience: " + b.google_review_url
-            : "We’re sorry. Please tell the bakery privately: " +
+          env.DEMO_MODE
+            ? "Demo rating saved. Thank you!"
+            : +rating[2] >= 4
+              ? "Thank you! Share your experience: " + b.google_review_url
+              : "We’re sorry. Please tell the bakery privately: " +
                 b.private_feedback_url +
                 "\nYou can also leave a public review: " +
                 b.google_review_url,
@@ -347,6 +389,24 @@ async function receive(db: DB, b: Bakery, m: Message, name?: string) {
       ],
     )
   ).rows[0].id;
+  if (env.DEMO_MODE) {
+    await enqueue(
+      db,
+      { ...r, order },
+      "order:" + order,
+      say("Demo order received. No payment needed. " + summary(c)),
+    );
+    return enqueue(
+      db,
+      { ...r, order },
+      "baker:" + order,
+      say(
+        "Demo baker alert • " +
+          summary(c) +
+          " — Open the Frost Desk dashboard to simulate payment and mark delivered.",
+      ),
+    );
+  }
   const link = upi(b.upi_id, b.name, c.advance);
   await enqueue(
     db,
@@ -372,7 +432,18 @@ export async function ingest(input: unknown) {
     .flatMap((e) => e.changes)
     .flatMap((c) => {
       const v = change.safeParse(c.value);
-      if (c.field === "messages" && v.success) return [v.data];
+      if (c.field === "messages" && v.success) {
+        if (env.DEMO_MODE) {
+          if (!env.DEMO_PHONE || v.data.metadata.phone_number_id !== demoSender)
+            return [];
+          v.data.contacts = [];
+          v.data.messages = v.data.messages.filter((item) =>
+            permitted(demoSender, message.safeParse(item).data?.from),
+          );
+          if (!v.data.messages.length && !v.data.statuses.length) return [];
+        }
+        return [v.data];
+      }
       console.warn("Unsupported webhook change");
       return [];
     })

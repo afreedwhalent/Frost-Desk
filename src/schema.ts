@@ -1,6 +1,7 @@
+import { provisionDemo } from "./demo.js";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { transaction, type DB } from "./db.js";
+import { demoSchema, transaction, type DB } from "./db.js";
 import { env } from "./config/env.js";
 
 export async function checkMode(db: DB, dryRun = env.DRY_RUN) {
@@ -17,6 +18,21 @@ export async function checkMode(db: DB, dryRun = env.DRY_RUN) {
 export async function migrate() {
   await transaction(async (db) => {
     await db.query("SELECT pg_advisory_xact_lock(573818,1)");
+    if (env.DEMO_MODE) {
+      await db.query("CREATE SCHEMA IF NOT EXISTS " + demoSchema);
+      const [schema] = (
+        await db.query(
+          "SELECT current_schema() AS name, pg_get_userbyid(nspowner)=current_user AS owned FROM pg_namespace WHERE nspname=$1",
+          [demoSchema],
+        )
+      ).rows;
+      if (schema?.name !== demoSchema || !schema.owned)
+        throw Error("Invalid demo schema");
+    } else if (
+      (await db.query("SELECT current_schema() AS name")).rows[0].name ===
+      "frost_demo"
+    )
+      throw Error("Reserved demo schema");
     await db.query(
       "CREATE TABLE IF NOT EXISTS frost_migrations(version text PRIMARY KEY, checksum text NOT NULL, installed_at timestamptz DEFAULT now())",
     );
@@ -71,5 +87,6 @@ export async function migrate() {
       [env.DRY_RUN],
     );
     await checkMode(db);
+    if (env.DEMO_MODE) await provisionDemo(db);
   });
 }

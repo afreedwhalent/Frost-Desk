@@ -48,7 +48,13 @@ app.use("/admin", admin);
 app.use("/cron", jobs);
 app.get("/health", async (_req, res) => {
   await pool.query("SELECT 1 FROM bakeries LIMIT 1");
-  res.json({ service: "Frost Desk", ok: true });
+  res.json({
+    service: "Frost Desk",
+    ok: true,
+    ...(env.DEMO_MODE
+      ? { demo: env.DEMO_PHONE ? "configured" : "locked" }
+      : {}),
+  });
 });
 const errors: express.ErrorRequestHandler = (err, _req, res, _next) => {
   if (err.code === "23505") return void res.sendStatus(409);
@@ -63,7 +69,7 @@ const errors: express.ErrorRequestHandler = (err, _req, res, _next) => {
 app.use(errors);
 if (env.NODE_ENV !== "test") {
   try {
-    if (process.env.RENDER === "true") await migrate();
+    if (process.env.RENDER === "true" || env.DEMO_MODE) await migrate();
     await transaction(checkMode);
     await pool.query(
       "SELECT lease,available_at FROM outbound_messages LIMIT 0",
@@ -82,7 +88,11 @@ if (env.NODE_ENV !== "test") {
     process.exit(1);
   }
   const server = app.listen(env.PORT, () =>
-    console.info("Frost Desk", env.PORT, { dryRun: env.DRY_RUN }),
+    console.info("Frost Desk", env.PORT, {
+      dryRun: env.DRY_RUN,
+      demo: env.DEMO_MODE,
+      paired: Boolean(env.DEMO_PHONE),
+    }),
   );
   const tasks = env.CRON_ENABLED ? register() : [];
   let running = false,
