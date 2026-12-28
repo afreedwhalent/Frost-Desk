@@ -1,4 +1,9 @@
-import { migrate } from "./schema.js";
+import helmet from "helmet";
+import { rateLimit } from "express-rate-limit";
+import { shop } from "./operations.js";
+import { track, settle } from "./background.js";
+import { transaction } from "./db.js";
+import { checkMode, migrate } from "./schema.js";
 import express from "express";
 import { z } from "zod";
 import { env } from "./config/env.js";
@@ -9,8 +14,36 @@ import { webhook, dispatch } from "./routes/webhook.js";
 
 export const app = express();
 app.disable("x-powered-by");
-app.use("/webhook", webhook);
+if (process.env.RENDER === "true") app.set("trust proxy", 1);
+app.use(
+  helmet({
+    strictTransportSecurity:
+      env.NODE_ENV === "production" ? { maxAge: 31536000 } : false,
+    contentSecurityPolicy: {
+      directives: {
+        "upgrade-insecure-requests": env.NODE_ENV === "production" ? [] : null,
+        "form-action": ["'none'"],
+        "frame-ancestors": ["'none'"],
+      },
+    },
+  }),
+);
+app.use((_req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  next();
+});
+const limit = (max: number) =>
+  rateLimit({
+    windowMs: 60000,
+    limit: max,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+  });
+app.use(["/admin", "/shop", "/cron"], limit(180));
+app.use("/webhook", limit(1200), webhook);
+app.use(express.static("public", { dotfiles: "deny" }));
 app.use(express.json({ limit: "2mb" }));
+app.use("/shop", shop);
 app.use("/admin", admin);
 app.use("/cron", jobs);
 app.get("/health", async (_req, res) => {
@@ -18,6 +51,8 @@ app.get("/health", async (_req, res) => {
   res.json({ service: "Frost Desk", ok: true });
 });
 const errors: express.ErrorRequestHandler = (err, _req, res, _next) => {
+  if (err.code === "23505") return void res.sendStatus(409);
+  if (err.code === "23503") return void res.sendStatus(400);
   if (err instanceof z.ZodError || err.status === 400)
     return void res.sendStatus(400);
   if (err.status === 413 || err.status === 415)
@@ -29,6 +64,7 @@ app.use(errors);
 if (env.NODE_ENV !== "test") {
   try {
     if (process.env.RENDER === "true") await migrate();
+    await transaction(checkMode);
     await pool.query(
       "SELECT lease,available_at FROM outbound_messages LIMIT 0",
     );
@@ -49,17 +85,32 @@ if (env.NODE_ENV !== "test") {
     console.info("Frost Desk", env.PORT, { dryRun: env.DRY_RUN }),
   );
   const tasks = env.CRON_ENABLED ? register() : [];
-  const poll = setInterval(
-    () => void dispatch().catch(() => console.error("Dispatch failed")),
-    1500,
-  );
-  const close = () => {
+  let running = false,
+    closing = false;
+  const poll = setInterval(() => {
+    if (running || closing) return;
+    running = true;
+    void track(dispatch())
+      .catch(() => console.error("Dispatch failed"))
+      .finally(() => {
+        running = false;
+      });
+  }, 1500);
+  async function close() {
+    if (closing) return;
+    closing = true;
     clearInterval(poll);
-    for (const task of tasks) void task.stop();
-    server.close(() => {
-      void dispatch().finally(() => pool.end());
-    });
-  };
+    const watchdog = setTimeout(() => process.exit(1), 25000);
+    watchdog.unref();
+    const closed = new Promise<void>((resolve) =>
+      server.close(() => resolve()),
+    );
+    await Promise.allSettled(tasks.map((t) => t.stop()));
+    await closed;
+    await settle();
+    await pool.end();
+    clearTimeout(watchdog);
+  }
   process.once("SIGTERM", close);
   process.once("SIGINT", close);
 }

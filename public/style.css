@@ -1,0 +1,100 @@
+body {
+  margin: 0;
+  background: #fbf6ed;
+  color: #402331;
+  font: 16px/1.5 system-ui;
+}
+header,
+nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+header {
+  background: #522238;
+  color: white;
+  padding: 16px 6%;
+  justify-content: space-between;
+}
+strong,
+h1,
+h2 {
+  font:
+    bold 2rem Georgia,
+    serif;
+}
+h2 {
+  font-size: 1.45rem;
+}
+main {
+  width: 88%;
+  margin: 3rem auto;
+}
+article,
+#login {
+  background: white;
+  padding: 24px;
+  border: 1px solid #e4d5cf;
+  border-radius: 20px;
+  overflow-wrap: anywhere;
+}
+#login {
+  max-width: 380px;
+  margin: 8vh auto;
+}
+button,
+input,
+select {
+  box-sizing: border-box;
+  border-radius: 9px;
+  padding: 12px;
+  font: inherit;
+  border: 1px solid #ccbbb8;
+  background: white;
+  color: inherit;
+}
+input {
+  width: 100%;
+  margin: 6px 0 16px;
+}
+button {
+  cursor: pointer;
+  background: #84294c;
+  color: white;
+  border-color: transparent;
+}
+button:hover {
+  background: #512237;
+}
+button:disabled {
+  opacity: 0.5;
+}
+#cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
+  gap: 18px;
+  margin: 24px 0;
+}
+article button {
+  margin: 6px 8px 0 0;
+}
+article button:last-child {
+  background: #fae9ed;
+  color: #69213d;
+}
+#notice {
+  color: #912035;
+}
+small {
+  color: #705463;
+}
+article form {
+  padding: 16px;
+  background: #fbf6ed;
+  border-radius: 10px;
+}
+article label {
+  display: block;
+  margin-top: 14px;
+}

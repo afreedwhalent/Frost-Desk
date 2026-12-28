@@ -140,9 +140,66 @@ test.skipIf(!url)(
     expect((await db.query("SELECT * FROM customers")).rowCount).toBe(2);
     const orders = await db.query("SELECT * FROM orders");
     expect(orders.rowCount).toBe(1);
+    const dashboard = await fetch(base + "/");
+    expect(dashboard.ok).toBe(true);
+    expect(dashboard.headers.get("content-security-policy")).toContain(
+      "frame-ancestors 'none'",
+    );
+    const issue = async (role: string, bakery_id = bakery) => {
+      const result = await post("/admin/operators", {
+        bakery_id,
+        label: "test",
+        role,
+      });
+      expect(result.status).toBe(201);
+      return result.json();
+    };
+    const staff = await issue("staff"),
+      owner = await issue("owner"),
+      stranger = await issue("owner", other);
+    const view = (key: string) =>
+      fetch(base + "/shop/orders", {
+        headers: { authorization: "Bearer " + key },
+      });
+    expect((await view(admin)).status).toBe(401);
+    expect((await (await view(staff.key)).json()).orders).toHaveLength(1);
+    expect((await (await view(stranger.key)).json()).orders).toHaveLength(0);
+    const path = "/shop/orders/" + orders.rows[0].id + "/status";
+    const payment = {
+      status: "CONFIRMED",
+      payment_reference: "TESTPAY001",
+      received_inr: 400,
+    };
+    expect((await post(path, payment, staff.key)).status).toBe(403);
+    expect((await post(path, payment, stranger.key)).status).toBe(409);
+    expect(
+      (await post(path, { ...payment, received_inr: 1 }, owner.key)).status,
+    ).toBe(409);
+    expect((await post(path, payment, owner.key)).ok).toBe(true);
+    expect(
+      (
+        await fetch(
+          base + "/admin/operators/" + owner.id + "?bakery_id=" + bakery,
+          { method: "DELETE", headers: { authorization: "Bearer " + admin } },
+        )
+      ).status,
+    ).toBe(204);
+    expect((await view(owner.key)).status).toBe(401);
+    const { checkMode } = await import("../src/schema.js");
+    const client = await db.connect();
+    try {
+      await expect(checkMode(client, false)).rejects.toMatchObject({
+        code: "DATABASE_MODE_MISMATCH",
+      });
+    } finally {
+      client.release();
+    }
     const patch = (status: string, id = bakery) =>
       post("/admin/orders/" + orders.rows[0].id + "/status", {
         status,
+        ...(status === "CONFIRMED"
+          ? { payment_reference: "TESTPAY001", received_inr: 400 }
+          : {}),
         bakery_id: id,
       });
     expect((await patch("CONFIRMED", other)).status).toBe(409);

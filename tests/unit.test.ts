@@ -66,3 +66,31 @@ test("invalid dates, weights and unexpected text cannot advance a draft", () => 
     state: "AWAITING_OCCASION",
   });
 });
+test("discounts preserve paise and round a half-paisa deposit up", () => {
+  const draft = {
+    weight: 0.5,
+    flavor: "Vanilla",
+    occasion: "Birthday",
+    date: "2028-03-01",
+    occasionDate: "2028-03-01",
+    slot: "morning",
+    eggless: true,
+  };
+  const quote = (choice: string) =>
+    step(
+      "AWAITING_PHOTO",
+      draft,
+      choice,
+      "2028-01-01",
+      { Vanilla: 701 },
+      "offer",
+    );
+  expect(quote("https://example.org").state).toBe("AWAITING_PHOTO");
+  expect(quote("DELIVERY 123 Test Street").draft).toMatchObject({
+    discount: 35.05,
+    price: 315.45,
+    advance: 157.73,
+    offer: "offer",
+    fulfillment: "DELIVERY 123 Test Street",
+  });
+});

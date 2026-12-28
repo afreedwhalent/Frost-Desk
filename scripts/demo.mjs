@@ -6,6 +6,11 @@ import assert from "node:assert/strict";
 if (process.env.DRY_RUN !== "true" || process.env.NODE_ENV !== "development")
   throw Error("Requires development dry run");
 const db = new Client({ connectionString: process.env.DATABASE_URL });
+if (
+  !["localhost", "127.0.0.1", "::1"].includes(db.host) &&
+  !db.host.startsWith("/")
+)
+  throw Error("Use a local PostgreSQL database for the demo");
 await db.connect();
 try {
   const [command, bakery, order] = process.argv.slice(2);

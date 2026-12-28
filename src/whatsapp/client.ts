@@ -16,6 +16,7 @@ export async function enqueue(
   key: string,
   body: Content,
   year?: number,
+  target?: string,
 ) {
   const name = body.type === "template" ? body.template.name : null;
   const kind = name
@@ -25,8 +26,8 @@ export async function enqueue(
     : "service";
   const payload: Payload = { messaging_product: "whatsapp", to: r.to, ...body };
   const result = await db.query(
-    `INSERT INTO outbound_messages(bakery_id,customer_id,order_id,idempotency_key,message_type,template_name,payload,reminder_year,dry_run)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(idempotency_key) DO NOTHING`,
+    `INSERT INTO outbound_messages(bakery_id,customer_id,order_id,idempotency_key,message_type,template_name,payload,reminder_year,dry_run,offer_until)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(idempotency_key) DO NOTHING`,
     [
       r.bakery,
       r.customer,
@@ -37,6 +38,7 @@ export async function enqueue(
       payload,
       year,
       env.DRY_RUN,
+      target,
     ],
   );
   return result.rowCount === 1;
@@ -63,7 +65,7 @@ export async function send(
   )
     return { error: "WINDOW_CLOSED" };
   if (env.DRY_RUN) {
-    console.info("DRY_RUN", JSON.stringify(payload));
+    console.info("DRY_RUN", payload.type);
     return { id: "dry." + crypto.randomUUID() };
   }
   try {
@@ -126,7 +128,7 @@ async function complete(db: DB, id: string, wamid: string) {
   const {
     rows: [m],
   } = await db.query(
-    `UPDATE outbound_messages SET status='SENT',wamid=$2,error_code=NULL,lease=NULL
+    `UPDATE outbound_messages SET status='SENT',accepted_at=now(),wamid=$2,error_code=NULL,lease=NULL
  WHERE id=$1 RETURNING bakery_id,order_id,template_name,reminder_year`,
     [id, wamid],
   );

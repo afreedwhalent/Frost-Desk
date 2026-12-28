@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Frost Desk · Orders</title>
+  <link rel="stylesheet" href="/style.css" />
+  <script defer src="/app.js"></script>
+  <header>
+    <strong>Frost Desk</strong><button id="out" hidden>Sign out</button>
+  </header>
+  <main>
+    <form id="login">
+      <h1>Bakery sign in</h1>
+      <label
+        >Personal access key
+        <input type="password" id="key" required autocomplete="off" /></label
+      ><button>View orders</button>
+    </form>
+    <p id="notice" role="alert"></p>
+    <section hidden id="desk">
+      <h1 id="title"></h1>
+      <nav>
+        <select id="filter" aria-label="Filter orders">
+          <option value="">All orders</option>
+          <option value="PENDING_ADVANCE">Awaiting payment</option>
+          <option value="CONFIRMED">Confirmed</option>
+          <option value="DELIVERED">Delivered</option>
+          <option value="CANCELLED">Cancelled</option></select
+        ><button id="refresh">Refresh</button><button id="prev">Previous</button
+        ><button id="next">Next</button>
+      </nav>
+      <div id="cards"></div>
+    </section>
+  </main>
+</html>

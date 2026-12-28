@@ -1,5 +1,7 @@
 # Frost Desk
 
+[Start here for deployment, bakery registration and operator access](HANDOVER.md)
+
 One WhatsApp Cloud API backend for several bakeries. The phone number ID selects the bakery. PostgreSQL stores each conversation, quoted order, signed webhook inbox and outbound queue. The order flow is deterministic and needs no LLM subscription. Native fetch sends messages directly to Meta. Zod checks configuration and incoming data, node-cron schedules jobs and Vitest exercises the service.
 
 ## Local setup
@@ -44,61 +46,23 @@ TEST_DATABASE_URL="$(node --input-type=module -e 'import "dotenv/config";process
 
 The ordinary test command skips the PostgreSQL suite unless TEST_DATABASE_URL is set. Use a disposable database where the test role can create and drop its own random schema. Graph API retry tests mock fetch. The integration suite starts a temporary HTTP listener, checks raw signatures and webhook replay, partitions two tenants with the same BSUID, confirms one order, races job claims, checks IST year rollover and verifies opt-out.
 
-The [runnable curl walkthrough](scripts/demo.sh) creates a new demo bakery per run, submits all nine messages, checks a ₹700 quote with ₹350 advance for the default vanilla cake, confirms and delivers it, then moves only that demo order's dates to exercise both jobs immediately. The cron endpoints scan **all eligible orders** in that database. Check the server log for the UPI URI, baker card, both marketing messages and private feedback response. Dry-run logs contain message contents. Use synthetic data.
-
-Here are the same commands for a step-by-step run. Use the default local environment from above.
-
-```bash
-read -r admin cron port < <(node --input-type=module -e 'import "dotenv/config";console.log(process.env.ADMIN_API_KEY,process.env.CRON_SECRET,process.env.PORT)')
-base="http://127.0.0.1:$port"
-read -r bakery phone < <(node scripts/demo.mjs seed)
-customer() {
-  jq -nc --arg phone "$phone" --arg body "$1" --arg id "$(node -p 'crypto.randomUUID()')" --arg ts "$(date +%s)" \
-    '{object:"whatsapp_business_account",entry:[{changes:[{field:"messages",value:{metadata:{phone_number_id:$phone},messages:[{from:"910000000001",id:$id,timestamp:$ts,type:"text",text:{body:$body}}]}}]}]}' |
-    curl -fsS "$base/admin/simulate-webhook" -H "Authorization: Bearer $admin" -H 'Content-Type: application/json' --data-binary @- >/dev/null
-}
-for message in Hi Birthday Vanilla 1 Yes '2099-05-20 morning' 'Happy Birthday' skip 'Confirm + updates'; do
-  customer "$message"
-done
-order=$(curl -fsS "$base/admin/orders?bakery_id=$bakery&status=PENDING_ADVANCE" -H "Authorization: Bearer $admin" | jq -er '.[0].id')
-for status in CONFIRMED DELIVERED; do
-  curl -fsS -X PATCH "$base/admin/orders/$order/status" -H "Authorization: Bearer $admin" -H 'Content-Type: application/json' \
-    -d "{\"bakery_id\":\"$bakery\",\"status\":\"$status\"}" | jq '{id,status,advance_amount_inr}'
-done
-node scripts/demo.mjs advance "$bakery" "$order"
-for job in review celebration; do
-  curl -fsS -X POST "$base/cron/$job" -H "Authorization: Bearer $cron" | jq .
-done
-node scripts/demo.mjs verify "$bakery" "$order"
-customer 3
-```
+The [runnable curl walkthrough](scripts/demo.sh) creates a new demo bakery per run, submits all nine messages, checks a ₹700 quote with ₹350 advance for the default vanilla cake, confirms and delivers it, then moves only that demo order's dates to exercise both jobs immediately. The cron endpoints scan **all eligible orders** in that database. Dry-run logs omit message contents. Use synthetic data.
 
 ## Conversation and payment
 
-Send a greeting to start. Choose an occasion and flavor, enter 0.5–20 kg in half-kg increments, then Yes or No for eggless. Send YYYY-MM-DD with an optional morning, afternoon, evening or flexible slot and optional occasion date following the slot. The occasion defaults to the delivery date. Enter an inscription or SKIP, then send an image, HTTPS reference or SKIP. Images store a wa-media identifier for authorized retrieval, not a permanent public URL. Retrieve expiring media promptly. Treat links and user-written fields as untrusted.
+Send a greeting to start. Choose an occasion and flavor, enter 0.5–20 kg in half-kg increments, then Yes or No for eggless. Send YYYY-MM-DD with an optional morning, afternoon, evening or flexible slot and optional occasion date following the slot. The occasion defaults to the delivery date. Enter an inscription or SKIP, then send PICKUP or DELIVERY followed by the complete address. Use HELP for direct design discussions. Treat links and user-written fields as untrusted.
 
-PRICES_INR is a JSON map of up to ten flavor names to whole rupees per kg. The estimate rounds to the nearest even rupee so a 50% advance is an integer. Review the summary before confirming. CANCEL clears the draft. RESTART starts over. Neither changes submitted orders. Confirm + updates enables marketing. Plain Confirm leaves existing consent unchanged. SUBSCRIBE opts in and STOP opts out. Record appropriate consent for each recipient before use.
+PRICES_INR is a JSON map of up to ten flavor names to whole rupees per kg. Quotes preserve paise and the 50% advance rounds up to a whole paisa. Review the summary before confirming. CANCEL clears the draft. RESTART starts over. Neither changes submitted orders. Confirm + updates enables marketing. Plain Confirm leaves existing consent unchanged. SUBSCRIBE opts in and STOP opts out. Record appropriate consent for each recipient before use.
 
-UPI links initiate payment. They do not prove payment. Verify receipt separately before changing PENDING_ADVANCE to CONFIRMED. Only a confirmed order may be DELIVERED. Either open status can be CANCELLED. Repeating DELIVERED preserves the original timestamp. The 10% reminder is an offer for the baker to honor manually.
+UPI links initiate payment. They do not prove payment. Verify receipt separately before changing PENDING_ADVANCE to CONFIRMED. Only a confirmed order may be DELIVERED. Either open status can be CANCELLED. Repeating DELIVERED preserves the original timestamp. A matching reminder gives 10% off once for that customer, occasion and date.
 
 ## HTTP and scheduling
 
 - GET /health checks database access. GET /webhook validates hub.mode, hub.verify_token and hub.challenge. POST /webhook requires the original JSON bytes and X-Hub-Signature-256. Preserve the body through any reverse proxy.
-- ADMIN_API_KEY is a **global operator** bearer credential. Keep these routes private. GET /admin/orders supports bakery_id, status and offset, with up to 100 rows. PATCH /admin/orders/:id/status requires bakery_id and status. Invalid transitions or missing orders return 409. POST /admin/simulate-webhook takes a Meta envelope and is disabled in live production.
+- ADMIN_API_KEY is a **global operator** bearer credential. Keep these routes private. GET /admin/orders supports bakery_id, status and offset, with up to 100 rows. PATCH /admin/orders/:id/status requires bakery_id and status. CONFIRMED also requires payment_reference and received_inr. Invalid transitions or missing orders return 409. POST /admin/simulate-webhook takes a Meta envelope and is disabled in live production.
 - POST /cron/review and POST /cron/celebration require a separate CRON_SECRET bearer credential. They report new queue entries, not delivery receipts. CRON_ENABLED=true runs reviews every 15 minutes and reminders daily at 10 AM Asia/Kolkata. If disabled, call both endpoints from an external scheduler at the same cadence.
-- Only opted-in customers of active bakeries receive marketing. Reviews become due three hours after delivery. An idle customer can reply 1–5 within 30 days. During an order, use RATE 3 for feedback, 3 KG for weight or ORDER 3 to answer a question with a number. Interactive selections expire after each step. Low scores lead with private feedback and still have a public review option to avoid selective Google review solicitation. High scores receive the public link. Reminders match a prior occasion by month and day 14 days ahead in IST, with three days of catch-up if a run is missed. Update the approved reminder wording below before enabling catch-up in production. February 29 matches only leap years. Repeated orders for the same celebration, date and customer share one reminder key.
+- Only opted-in customers of active bakeries receive marketing. Reviews become due three hours after delivery. An idle customer can reply 1–5 within 30 days. During an order, use RATE 3 for feedback, 3 KG for weight or ORDER 3 to answer a question with a number. Interactive selections expire after each step. Low scores lead with private feedback and still have a public review option to avoid selective Google review solicitation. High scores receive the public link. Reminders match a prior occasion by month and day 14 days ahead in IST, with three days of catch-up if a run is missed. February 29 uses February 28 in non-leap years. Repeated orders for the same celebration, date and customer share one reminder key.
 - Service replies require a customer message within the last 24 hours. Older events do not advance drafts. STOP is still honored. Scheduled outreach and order cards use templates.
-
-## Live onboarding
-
-1. Use a dedicated production database. Configure a single Meta app and system-user token authorized for all enrolled numbers. Set NODE_ENV=production, DRY_RUN=false, WA_TOKEN, META_APP_SECRET, a private WA_VERIFY_TOKEN and separate random ADMIN_API_KEY and CRON_SECRET values. The latter four require at least 16 characters each. Pin WA_API_VERSION (default v27.0) to a supported version. Confirm availability and BSUID addressing with your Meta account before launch.
-2. Add each bakery using its real Cloud API phone number ID, verified UPI handle, HTTPS links, IANA timezone and an opted-in staff WhatsApp destination. The following example uses synthetic data. The baker_group_number column expects an individual enabled WhatsApp number in international digits. It does not provide arbitrary WhatsApp group delivery.
-```sql
-INSERT INTO bakeries(name,phone_number_id,baker_group_number,upi_id,google_review_url,private_feedback_url)
-VALUES ('Frost Demo','100001','910000000000','demo@upi','https://example.org/reviews','https://example.org/feedback');
-```
-3. Submit the templates below for each business account and verify approval, language, category, parameter order, deep link rendering and staff alert eligibility. Meta controls availability and classification. Use a sandbox number for acceptance testing.
-4. Deploy behind HTTPS with ingress limits, restricted admin/cron access, secret management, database backups and retention controls. Subscribe the Meta app to messages at the public /webhook endpoint. Verify handshake, inbound delivery and status callbacks. Enable scheduling only after the end-to-end check.
 
 ## WhatsApp Manager template submissions
 

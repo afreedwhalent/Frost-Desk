@@ -20,7 +20,9 @@ export type Cake = {
   slot: string;
   occasionDate: string;
   inscription?: string;
-  photo?: string;
+  fulfillment?: string;
+  discount?: number;
+  offer?: string;
   price: number;
   advance: number;
 };
@@ -33,7 +35,7 @@ type Step = {
   consent?: boolean;
 };
 export function summary(c: Cake) {
-  return `${c.occasion} (${c.occasionDate}) · ${c.flavor} · ${c.weight} kg · ${c.eggless ? "eggless" : "with egg"} · Delivery ${c.date} ${c.slot} · Inscription: ${c.inscription || "none"} · Photo: ${c.photo || "none"} · ₹${c.price}, advance ₹${c.advance}`;
+  return `${c.occasion} (${c.occasionDate}) · ${c.flavor} · ${c.weight} kg · ${c.eggless ? "eggless" : "with egg"} · ${c.fulfillment || "Pickup"} ${c.date} ${c.slot} · Inscription: ${c.inscription || "none"} · Discount ₹${c.discount || 0} · ₹${c.price}, advance ₹${c.advance}`;
 }
 export function upi(id: string, name: string, amount: number) {
   return (
@@ -59,7 +61,7 @@ export function step(
   input: string,
   today: string,
   prices: Record<string, number>,
-  photo?: string,
+  offer?: string,
 ): Step {
   const text = input.trim().replace(/\s+/g, " "),
     v = text.toLowerCase();
@@ -81,7 +83,7 @@ export function step(
       state: "AWAITING_OCCASION",
       draft: {},
       reply: say(
-        "Welcome to Frost Desk! What’s the occasion? Type any occasion, CANCEL or RESTART.",
+        "Welcome to Frost Desk! What’s the occasion? Type HELP for a person. Type any occasion, CANCEL or RESTART.",
         ["Birthday", "Anniversary", "Wedding"],
       ),
     };
@@ -147,23 +149,24 @@ export function step(
       d.inscription = v === "skip" ? undefined : text;
       return ask(
         "AWAITING_PHOTO",
-        "Send a reference image, an HTTPS link or SKIP.",
+        "Reply PICKUP or DELIVERY followed by your complete address. For custom design photos type HELP to contact the baker.",
       );
     case "AWAITING_PHOTO": {
-      if (photo) d.photo = "wa-media:" + photo;
-      else if (v !== "skip") {
-        if (
-          !/^https:\/\//i.test(text) ||
-          !URL.canParse(text) ||
-          text.length > 256
-        )
-          return retry("Send an image, HTTPS URL or SKIP.");
-        d.photo = text;
-      }
+      // Retain the existing persisted step name for customers upgrading mid-order.
+      if (v === "pickup" || v === "skip") d.fulfillment = "Pickup";
+      else if (/^delivery .{8,220}$/i.test(text)) d.fulfillment = text;
+      else
+        return retry(
+          "Use PICKUP or DELIVERY followed by your complete address. For custom designs type HELP.",
+        );
       const price = prices[d.flavor!];
       if (!price) return retry("Menu changed. Please RESTART.");
-      d.price = 2 * Math.round((price * d.weight!) / 2);
-      d.advance = d.price / 2;
+      const paise = price * d.weight! * 100;
+      d.offer = offer;
+      d.discount = offer ? Math.round(paise / 10) / 100 : 0;
+      const total = paise - Math.round(d.discount * 100);
+      d.price = total / 100;
+      d.advance = Math.ceil(total / 2) / 100;
       return ask(
         "AWAITING_CONFIRMATION",
         summary(d as Cake) +

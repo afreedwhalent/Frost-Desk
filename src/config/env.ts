@@ -2,7 +2,7 @@ import "dotenv/config";
 import { z } from "zod";
 const key = z.string().trim().min(16);
 const flag = z.enum(["true", "false"]).transform((v) => v === "true");
-const prices = z
+export const prices = z
   .record(
     z.string().regex(/^[A-Za-z][A-Za-z -]{0,18}$/),
     z.int().min(100).max(100000),

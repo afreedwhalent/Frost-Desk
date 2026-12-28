@@ -9,6 +9,8 @@ pool.on("error", () => console.error("Database connection error"));
 export type DB = PoolClient;
 export async function transaction<T>(run: (db: DB) => Promise<T>) {
   const db = await pool.connect();
+  const onError = () => console.error("Database transaction connection lost");
+  db.on("error", onError);
   try {
     await db.query("BEGIN");
     const result = await run(db);
@@ -18,6 +20,7 @@ export async function transaction<T>(run: (db: DB) => Promise<T>) {
     await db.query("ROLLBACK");
     throw e;
   } finally {
+    db.off("error", onError);
     db.release();
   }
 }

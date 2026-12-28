@@ -1,3 +1,5 @@
+import { track } from "../background.js";
+import { management, changeOrder } from "../operations.js";
 import { Router, type RequestHandler } from "express";
 import { z } from "zod";
 import { env } from "../config/env.js";
@@ -39,18 +41,9 @@ admin.get("/orders", async (req, res) => {
     ).rows,
   );
 });
-admin.patch("/orders/:id/status", async (req, res) => {
-  const id = z.uuid().parse(req.params.id);
-  const q = z.strictObject({ bakery_id: z.uuid(), status }).parse(req.body);
-  const result = await pool.query(
-    `UPDATE orders SET status=$3,delivered_at=CASE WHEN $3='DELIVERED' THEN coalesce(delivered_at,now()) ELSE delivered_at END
- WHERE id=$1 AND bakery_id=$2 AND (status=$3 OR (status='PENDING_ADVANCE' AND $3 IN ('CONFIRMED','CANCELLED')) OR (status='CONFIRMED' AND $3 IN ('DELIVERED','CANCELLED'))) RETURNING *`,
-    [id, q.bakery_id, q.status],
-  );
-  if (result.rowCount) res.json(result.rows[0]);
-  else res.sendStatus(409);
-});
-if (env.NODE_ENV !== "production" || env.DRY_RUN)
+admin.use(management);
+admin.patch("/orders/:id/status", changeOrder);
+if (env.NODE_ENV !== "production" && env.DRY_RUN)
   admin.post("/simulate-webhook", async (req, res) => {
     if (!(await ingest(req.body))) return void res.sendStatus(400);
     await dispatch();
@@ -59,7 +52,7 @@ if (env.NODE_ENV !== "production" || env.DRY_RUN)
 for (const job of ["review", "celebration"] as const)
   jobs.post("/" + job, async (_req, res) => {
     const queued = await schedule(job);
-    void drain().catch(() => console.error("Dispatch failed"));
+    void track(drain()).catch(() => console.error("Dispatch failed"));
     res.json({ queued });
   });
 admin.post("/outbound/:id/reconcile", async (req, res) => {

@@ -1,3 +1,4 @@
+import { track } from "../background.js";
 import cron from "node-cron";
 import { transaction } from "../db.js";
 import { enqueue, drain } from "../whatsapp/client.js";
@@ -18,8 +19,8 @@ export function schedule(job: Job, now = new Date()) {
   const review = job === "review";
   const predicate = review
     ? `o.delivered_at <= $1::timestamptz - interval '3 hours' AND o.review_sent_at IS NULL`
-    : `o.occasion_date<target-14 AND extract(month from o.occasion_date)=extract(month from target)
- AND extract(day from o.occasion_date)=extract(day from target)
+    : `o.occasion_date<target-14 AND ((to_char(o.occasion_date,'MM-DD')=to_char(target,'MM-DD')) OR
+ (to_char(o.occasion_date,'MM-DD')='02-29' AND to_char(target,'MM-DD')='02-28' AND extract(day from target+1)=1))
  AND o.reminder_sent_for_year IS DISTINCT FROM extract(year from (target-14))::int`;
   return transaction(async (db) => {
     const { rows } = await db.query<Due>(
@@ -48,7 +49,16 @@ export function schedule(job: Job, now = new Date()) {
         : ["celebration", r.customer, r.occasion.toLowerCase(), r.target].join(
             ":",
           );
-      if (await enqueue(db, r, key, body, review ? undefined : r.year))
+      if (
+        await enqueue(
+          db,
+          r,
+          key,
+          body,
+          review ? undefined : r.year,
+          review ? undefined : r.target,
+        )
+      )
         queued++;
     }
     return queued;
@@ -58,14 +68,17 @@ export function register() {
   const task = (expression: string, job: Job) =>
     cron.schedule(
       expression,
-      async () => {
-        try {
-          await schedule(job);
-          await drain();
-        } catch {
-          console.error("Job failed", job);
-        }
-      },
+      () =>
+        track(
+          (async () => {
+            try {
+              await schedule(job);
+              await drain();
+            } catch {
+              console.error("Job failed", job);
+            }
+          })(),
+        ),
       { timezone: "Asia/Kolkata", noOverlap: true },
     );
   return [task("*/15 * * * *", "review"), task("0 10 * * *", "celebration")];

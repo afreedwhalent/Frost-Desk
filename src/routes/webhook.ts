@@ -1,3 +1,4 @@
+import { track } from "../background.js";
 import express from "express";
 import { env } from "../config/env.js";
 import { equal, verify } from "../security/signature.js";
@@ -25,6 +26,13 @@ type Bakery = {
   baker_group_number: string;
   upi_id: string;
   today: string;
+  earliest: string;
+  prices: Record<string, number> | null;
+  lead_days: number;
+  daily_limit: number | null;
+  closed_days: number[];
+  support_number: string | null;
+  privacy_url: string | null;
   google_review_url: string;
   private_feedback_url: string;
 };
@@ -83,6 +91,25 @@ async function receive(db: DB, b: Bakery, m: Message, name?: string) {
   const r = { bakery: b.id, customer, to: m.from || m.from_user_id! };
   let text = content(m);
   const key = "reply:" + m.id;
+  if (/^help$|^human$/i.test(text))
+    return enqueue(
+      db,
+      r,
+      key,
+      say(
+        b.support_number
+          ? "Talk to the baker: https://wa.me/" +
+              b.support_number +
+              " • Your draft is saved."
+          : "Please contact the bakery directly for assistance. Your draft is saved.",
+      ),
+    );
+  const recordConsent = async (source: string) => {
+    await db.query(
+      "INSERT INTO consent_events(bakery_id,customer_id,source,wamid) VALUES($1,$2,$3,$4)",
+      [b.id, customer, source, m.id],
+    );
+  };
   if (m.type === "button" && !/^stop$/i.test(text)) return;
   if (/^(stop|subscribe)$/i.test(text)) {
     const opt = text.toLowerCase() === "subscribe";
@@ -90,6 +117,7 @@ async function receive(db: DB, b: Bakery, m: Message, name?: string) {
       "UPDATE customers SET marketing_opt_in=$3 WHERE bakery_id=$1 AND id=$2",
       [b.id, customer, opt],
     );
+    await recordConsent(opt ? "subscribe" : "stop");
     if (!opt)
       await db.query(
         `UPDATE outbound_messages SET status='FAILED',error_code='OPTED_OUT',lease=NULL
@@ -154,7 +182,11 @@ async function receive(db: DB, b: Bakery, m: Message, name?: string) {
             " KG for weight.",
         ),
       );
-    if (review.rowCount)
+    if (review.rowCount) {
+      await db.query(
+        "UPDATE orders SET rating=$1,rated_at=now() WHERE bakery_id=$2 AND id=$3",
+        [Number(rating[2]), b.id, review.rows[0].id],
+      );
       return enqueue(
         db,
         r,
@@ -168,19 +200,108 @@ async function receive(db: DB, b: Bakery, m: Message, name?: string) {
                 b.google_review_url,
         ),
       );
+    }
   }
   if (m.type === "text") {
     text = text.replace(/^order\s+([1-5])$/i, "$1");
     if (chat?.state === "AWAITING_WEIGHT") text = text.replace(/\s*kg$/i, "");
   }
+  if (m.type === "image")
+    return enqueue(
+      db,
+      r,
+      key,
+      say(
+        "Images are not stored here. Type HELP to send your design directly to the baker.",
+      ),
+    );
+  const draft = chat?.draft_order ?? {};
+  let offer: string | undefined;
+  if (
+    chat?.state === "AWAITING_PHOTO" ||
+    chat?.state === "AWAITING_CONFIRMATION"
+  ) {
+    offer = (
+      await db.query(
+        `SELECT m.id FROM outbound_messages m JOIN orders o ON m.order_id=o.id
+    WHERE m.bakery_id=$1 AND m.customer_id=$2 AND m.status='SENT' AND m.dry_run=$3
+    AND m.delivery_status IS DISTINCT FROM 'failed' AND m.offer_until=$4::date AND m.offer_until>=$5::date
+    AND lower(o.occasion)=lower($6) AND NOT EXISTS(SELECT FROM orders taken WHERE taken.offer_id=m.id)
+    ORDER BY m.accepted_at DESC LIMIT 1`,
+        [
+          b.id,
+          customer,
+          env.DRY_RUN,
+          draft.occasionDate,
+          b.today,
+          draft.occasion,
+        ],
+      )
+    ).rows[0]?.id;
+  }
   const next = step(
     chat?.state ?? "IDLE",
-    chat?.draft_order ?? {},
+    draft,
     text,
     b.today,
-    env.PRICES_INR,
-    m.type === "image" ? m.image.id : undefined,
+    b.prices ?? env.PRICES_INR,
+    offer,
   );
+  if (
+    next.state === "AWAITING_OCCASION" &&
+    next.reply?.type === "interactive"
+  ) {
+    next.reply.interactive.body.text =
+      b.name +
+      " • " +
+      next.reply.interactive.body.text +
+      (b.privacy_url ? "\nPrivacy: " + b.privacy_url : "");
+  }
+  if (next.state === "AWAITING_DATE" && next.reply?.type === "text")
+    next.reply.text.body += " Earliest booking: " + b.earliest;
+  const date =
+    next.order?.date ??
+    (next.state === "AWAITING_INSCRIPTION" ? next.draft.date : undefined);
+  if (date) {
+    const full =
+      b.daily_limit &&
+      (
+        await db.query(
+          "SELECT count(*)::int >= $3 AS full FROM orders WHERE bakery_id=$1 AND delivery_date=$2 AND status<>'CANCELLED'",
+          [b.id, date, b.daily_limit],
+        )
+      ).rows[0].full;
+    if (
+      date < b.earliest ||
+      b.closed_days.includes(new Date(date).getUTCDay()) ||
+      full
+    ) {
+      await db.query(
+        "UPDATE conversations SET state='AWAITING_DATE',draft_order=draft_order-'date'-'occasionDate'-'offer',prompt_id=NULL,updated_at=now() WHERE bakery_id=$1 AND customer_id=$2",
+        [b.id, customer],
+      );
+      return enqueue(
+        db,
+        r,
+        key,
+        say(
+          "That date is unavailable. Choose another open day on or after " +
+            b.earliest +
+            " (YYYY-MM-DD).",
+        ),
+      );
+    }
+  }
+  if (
+    next.order &&
+    ((next.order.offer && next.order.offer !== offer) ||
+      Math.round((next.order.price + (next.order.discount ?? 0)) * 100) !==
+        (b.prices ?? env.PRICES_INR)[next.order.flavor] *
+          next.order.weight *
+          100 ||
+      !next.order.fulfillment)
+  )
+    return enqueue(db, r, key, say("This quote has expired. Please RESTART."));
   const prompt = crypto.randomUUID();
   if (next.reply?.type === "interactive") {
     const interactive = next.reply.interactive;
@@ -197,6 +318,7 @@ async function receive(db: DB, b: Bakery, m: Message, name?: string) {
   );
   if (next.reply) return enqueue(db, r, key, next.reply);
   const c = next.order!;
+  if (next.consent) await recordConsent("confirm_updates");
   if (next.consent)
     await db.query(
       "UPDATE customers SET marketing_opt_in=true WHERE bakery_id=$1 AND id=$2",
@@ -204,8 +326,8 @@ async function receive(db: DB, b: Bakery, m: Message, name?: string) {
     );
   const order = (
     await db.query<{ id: string }>(
-      `INSERT INTO orders(bakery_id,customer_id,occasion,occasion_date,flavor,weight_kg,is_eggless,delivery_date,delivery_slot,inscription,reference_photo_url,estimated_price_inr,advance_amount_inr)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+      `INSERT INTO orders(bakery_id,customer_id,occasion,occasion_date,flavor,weight_kg,is_eggless,delivery_date,delivery_slot,inscription,fulfillment,estimated_price_inr,advance_amount_inr,discount_inr,offer_id)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
       [
         b.id,
         customer,
@@ -217,9 +339,11 @@ async function receive(db: DB, b: Bakery, m: Message, name?: string) {
         c.date,
         c.slot,
         c.inscription,
-        c.photo,
+        c.fulfillment,
         c.price,
         c.advance,
+        c.discount,
+        c.offer,
       ],
     )
   ).rows[0].id;
@@ -285,7 +409,7 @@ async function consume() {
       const v = change.parse(row.body);
       const b = (
         await db.query<Bakery>(
-          `SELECT *,to_char(now() AT TIME ZONE timezone,'YYYY-MM-DD') AS today FROM bakeries WHERE id=$1 AND is_active FOR UPDATE`,
+          `SELECT *,to_char(now() AT TIME ZONE timezone,'YYYY-MM-DD') AS today,to_char((now() AT TIME ZONE timezone)::date+lead_days,'YYYY-MM-DD') AS earliest FROM bakeries WHERE id=$1 AND is_active FOR UPDATE`,
           [row.bakery_id],
         )
       ).rows[0];
@@ -371,7 +495,7 @@ webhook.post(
     }
     await ingest(input);
     res.sendStatus(200);
-    void dispatch().catch(() => console.error("Dispatch failed"));
+    void track(dispatch()).catch(() => console.error("Dispatch failed"));
   },
 );
 
@@ -381,7 +505,7 @@ export async function replayConflict(bakery: string, id: string) {
   return transaction(async (db) => {
     const b = (
       await db.query<Bakery>(
-        `SELECT *,to_char(now() AT TIME ZONE timezone,'YYYY-MM-DD') AS today FROM bakeries WHERE id=$1 AND is_active FOR UPDATE`,
+        `SELECT *,to_char(now() AT TIME ZONE timezone,'YYYY-MM-DD') AS today,to_char((now() AT TIME ZONE timezone)::date+lead_days,'YYYY-MM-DD') AS earliest FROM bakeries WHERE id=$1 AND is_active FOR UPDATE`,
         [bakery],
       )
     ).rows[0];
