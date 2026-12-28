@@ -1,0 +1,415 @@
+import express from "express";
+import { env } from "../config/env.js";
+import { equal, verify } from "../security/signature.js";
+import { pool, transaction, type DB } from "../db.js";
+import {
+  change,
+  hook,
+  message,
+  status,
+  say,
+  template,
+  type Message,
+} from "../whatsapp/types.js";
+import { enqueue, drain } from "../whatsapp/client.js";
+import {
+  step,
+  summary,
+  upi,
+  type State,
+  type Draft,
+} from "../flows/cakeOrderFsm.js";
+type Bakery = {
+  id: string;
+  name: string;
+  baker_group_number: string;
+  upi_id: string;
+  today: string;
+  google_review_url: string;
+  private_feedback_url: string;
+};
+function content(m: Message) {
+  switch (m.type) {
+    case "text":
+      return m.text.body.trim();
+    case "button":
+      return m.button.text;
+    case "image":
+      return "";
+    case "interactive":
+      return "button_reply" in m.interactive
+        ? m.interactive.button_reply.id
+        : m.interactive.list_reply.id;
+  }
+}
+async function receive(db: DB, b: Bakery, m: Message, name?: string) {
+  const inserted = await db.query(
+    "INSERT INTO webhook_events(bakery_id,wamid,event_type) VALUES($1,$2,'message') ON CONFLICT DO NOTHING",
+    [b.id, m.id],
+  );
+  if (!inserted.rowCount) return;
+  const ids = [b.id, m.from, m.from_user_id, name, Number(m.timestamp)];
+  const found = await db.query<{ id: string }>(
+    `SELECT id FROM customers WHERE bakery_id=$1 AND (wa_phone=$2 OR bsuid=$3) FOR UPDATE`,
+    ids.slice(0, 3),
+  );
+  if (found.rows.length > 1) {
+    await db.query(
+      "INSERT INTO identity_conflicts(bakery_id,wamid,message,dry_run) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+      [b.id, m.id, m, env.DRY_RUN],
+    );
+    console.warn("Conflicting identities", b.id);
+    return;
+  }
+  const customer =
+    found.rows[0]?.id ??
+    (
+      await db.query<{ id: string }>(
+        "INSERT INTO customers(bakery_id,wa_phone,bsuid) VALUES($1,$2,$3) RETURNING id",
+        ids.slice(0, 3),
+      )
+    ).rows[0].id;
+  await db.query(
+    `UPDATE customers SET wa_phone=coalesce($2,wa_phone),bsuid=coalesce($3,bsuid),name=coalesce($4,name),
+ last_inbound_at=greatest(last_inbound_at,least(now(),to_timestamp($5))) WHERE bakery_id=$1 AND id=$6`,
+    [...ids, customer],
+  );
+  // Ignore stale confirmations after the customer service window has closed.
+  if (
+    Date.now() - Number(m.timestamp) * 1000 >= 86400000 &&
+    !/^stop$/i.test(content(m))
+  )
+    return;
+  const r = { bakery: b.id, customer, to: m.from || m.from_user_id! };
+  let text = content(m);
+  const key = "reply:" + m.id;
+  if (m.type === "button" && !/^stop$/i.test(text)) return;
+  if (/^(stop|subscribe)$/i.test(text)) {
+    const opt = text.toLowerCase() === "subscribe";
+    await db.query(
+      "UPDATE customers SET marketing_opt_in=$3 WHERE bakery_id=$1 AND id=$2",
+      [b.id, customer, opt],
+    );
+    if (!opt)
+      await db.query(
+        `UPDATE outbound_messages SET status='FAILED',error_code='OPTED_OUT',lease=NULL
+      WHERE bakery_id=$1 AND customer_id=$2 AND message_type='marketing' AND status='PENDING' AND started_at IS NULL`,
+        [b.id, customer],
+      );
+    return enqueue(
+      db,
+      r,
+      key,
+      say(
+        opt
+          ? "Subscribed to review and celebration offers. Reply STOP to unsubscribe."
+          : "Unsubscribed from review and celebration offers.",
+      ),
+    );
+  }
+  const {
+    rows: [chat],
+  } = await db.query<{
+    state: State;
+    draft_order: Draft;
+    prompt_id: string | null;
+  }>(
+    "SELECT state,draft_order,prompt_id FROM conversations WHERE bakery_id=$1 AND customer_id=$2",
+    [b.id, customer],
+  );
+  if (m.type === "interactive") {
+    if (!chat?.prompt_id || !text.startsWith(chat.prompt_id + ":"))
+      return enqueue(
+        db,
+        r,
+        key,
+        say("That choice expired. Use the latest question or type RESTART."),
+      );
+    text = text.slice(chat.prompt_id.length + 1);
+  }
+  const rating = /^(rate\s+)?([1-5])(\s*(?:stars?|⭐))?$/i.exec(text);
+  if (rating && m.type === "text") {
+    const review = await db.query(
+      `SELECT id FROM orders WHERE bakery_id=$1 AND customer_id=$2 AND review_sent_at>now()-interval '30 days' ORDER BY review_sent_at DESC LIMIT 1`,
+      [b.id, customer],
+    );
+    if (
+      review.rowCount &&
+      chat &&
+      chat.state !== "IDLE" &&
+      !rating[1] &&
+      !rating[3]
+    )
+      return enqueue(
+        db,
+        r,
+        key,
+        say(
+          "For feedback reply RATE " +
+            rating[2] +
+            ". To continue the order reply ORDER " +
+            rating[2] +
+            " or " +
+            rating[2] +
+            " KG for weight.",
+        ),
+      );
+    if (review.rowCount)
+      return enqueue(
+        db,
+        r,
+        key,
+        say(
+          +rating[2] >= 4
+            ? "Thank you! Share your experience: " + b.google_review_url
+            : "We’re sorry. Please tell the bakery privately: " +
+                b.private_feedback_url +
+                "\nYou can also leave a public review: " +
+                b.google_review_url,
+        ),
+      );
+  }
+  if (m.type === "text") {
+    text = text.replace(/^order\s+([1-5])$/i, "$1");
+    if (chat?.state === "AWAITING_WEIGHT") text = text.replace(/\s*kg$/i, "");
+  }
+  const next = step(
+    chat?.state ?? "IDLE",
+    chat?.draft_order ?? {},
+    text,
+    b.today,
+    env.PRICES_INR,
+    m.type === "image" ? m.image.id : undefined,
+  );
+  const prompt = crypto.randomUUID();
+  if (next.reply?.type === "interactive") {
+    const interactive = next.reply.interactive;
+    const choices =
+      interactive.type === "button"
+        ? interactive.action.buttons.map((b) => b.reply)
+        : interactive.action.sections.flatMap((s) => s.rows);
+    for (const choice of choices) choice.id = prompt + ":" + choice.id;
+  }
+  await db.query(
+    `INSERT INTO conversations(bakery_id,customer_id,state,draft_order,prompt_id) VALUES($1,$2,$3,$4,$5)
+ ON CONFLICT(bakery_id,customer_id) DO UPDATE SET state=excluded.state,draft_order=excluded.draft_order,prompt_id=excluded.prompt_id,updated_at=now()`,
+    [b.id, customer, next.state, next.draft, prompt],
+  );
+  if (next.reply) return enqueue(db, r, key, next.reply);
+  const c = next.order!;
+  if (next.consent)
+    await db.query(
+      "UPDATE customers SET marketing_opt_in=true WHERE bakery_id=$1 AND id=$2",
+      [b.id, customer],
+    );
+  const order = (
+    await db.query<{ id: string }>(
+      `INSERT INTO orders(bakery_id,customer_id,occasion,occasion_date,flavor,weight_kg,is_eggless,delivery_date,delivery_slot,inscription,reference_photo_url,estimated_price_inr,advance_amount_inr)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+      [
+        b.id,
+        customer,
+        c.occasion,
+        c.occasionDate,
+        c.flavor,
+        c.weight,
+        c.eggless,
+        c.date,
+        c.slot,
+        c.inscription,
+        c.photo,
+        c.price,
+        c.advance,
+      ],
+    )
+  ).rows[0].id;
+  const link = upi(b.upi_id, b.name, c.advance);
+  await enqueue(
+    db,
+    { ...r, order },
+    "order:" + order,
+    template("order_confirmation_utility", order, summary(c), link),
+  );
+  await enqueue(
+    db,
+    { ...r, order, to: b.baker_group_number },
+    "baker:" + order,
+    template("baker_alert_utility", order, r.to, summary(c)),
+  );
+}
+// Only one durable insert on the acknowledgement path.
+export async function ingest(input: unknown) {
+  const parsed = hook.safeParse(input);
+  if (!parsed.success) {
+    console.warn("Unsupported webhook envelope");
+    return false;
+  }
+  const changes = parsed.data.entry
+    .flatMap((e) => e.changes)
+    .flatMap((c) => {
+      const v = change.safeParse(c.value);
+      if (c.field === "messages" && v.success) return [v.data];
+      console.warn("Unsupported webhook change");
+      return [];
+    })
+    .sort((a, b) =>
+      a.metadata.phone_number_id.localeCompare(b.metadata.phone_number_id),
+    );
+  if (changes.length) {
+    const saved = await pool.query(
+      `INSERT INTO webhook_inbox(bakery_id,body,dry_run)
+ SELECT b.id,item,$2 FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS x(item,n)
+ JOIN bakeries b ON b.phone_number_id=item->'metadata'->>'phone_number_id' AND b.is_active ORDER BY n`,
+      [JSON.stringify(changes), env.DRY_RUN],
+    );
+    if (saved.rowCount !== changes.length)
+      console.warn("Inactive or unknown bakery");
+  }
+  return true;
+}
+// Serialize each bakery's events while allowing other tenants to make progress.
+async function consume() {
+  return transaction(async (db) => {
+    const row = (
+      await db.query<{ id: string; body: unknown; bakery_id: string }>(
+        `
+ SELECT i.* FROM webhook_inbox i WHERE i.attempts<5 AND i.available_at<=now() AND i.dry_run=$1
+ AND NOT EXISTS(SELECT FROM webhook_inbox j WHERE j.bakery_id=i.bakery_id AND j.dry_run=i.dry_run AND j.attempts<5 AND j.id<i.id)
+ ORDER BY i.id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+        [env.DRY_RUN],
+      )
+    ).rows[0];
+    if (!row) return false;
+    await db.query("SAVEPOINT processing");
+    try {
+      const v = change.parse(row.body);
+      const b = (
+        await db.query<Bakery>(
+          `SELECT *,to_char(now() AT TIME ZONE timezone,'YYYY-MM-DD') AS today FROM bakeries WHERE id=$1 AND is_active FOR UPDATE`,
+          [row.bakery_id],
+        )
+      ).rows[0];
+      if (b) {
+        for (const item of v.messages) {
+          const m = message.safeParse(item);
+          if (m.success)
+            await receive(
+              db,
+              b,
+              m.data,
+              v.messages.length === 1
+                ? v.contacts[0]?.profile?.name
+                : undefined,
+            );
+          else console.warn("Skipping unsupported message");
+        }
+        for (const item of v.statuses) {
+          const s = status.safeParse(item);
+          if (!s.success) {
+            console.warn("Skipping unknown status");
+            continue;
+          }
+          const { id, status: state, timestamp } = s.data;
+          const saved = await db.query(
+            "INSERT INTO webhook_events(bakery_id,event_type,status_key) VALUES($1,'status',$2) ON CONFLICT DO NOTHING",
+            [b.id, JSON.stringify([id, state, timestamp])],
+          );
+          if (saved.rowCount)
+            await db.query(
+              `UPDATE outbound_messages SET delivery_status=$3,delivery_at=to_timestamp($4)
+ WHERE bakery_id=$1 AND wamid=$2 AND (delivery_at IS NULL OR delivery_at<=to_timestamp($4))
+ AND coalesce(array_position(array['sent','failed','delivered','read'],delivery_status),0)
+ <=array_position(array['sent','failed','delivered','read'],$3)`,
+              [b.id, id, state, Number(timestamp)],
+            );
+        }
+      }
+      await db.query("DELETE FROM webhook_inbox WHERE id=$1", [row.id]);
+    } catch {
+      await db.query("ROLLBACK TO SAVEPOINT processing");
+      await db.query(
+        "UPDATE webhook_inbox SET attempts=attempts+1,available_at=now()+power(2,attempts)*interval '5 seconds' WHERE id=$1",
+        [row.id],
+      );
+      console.error("Inbox processing failed", row.id);
+    }
+    return true;
+  });
+}
+export async function processInbox() {
+  while (await consume()) {
+    /* durable queue */
+  }
+}
+export async function dispatch() {
+  await processInbox();
+  await drain();
+}
+export const webhook = express.Router();
+webhook.get("/", (req, res) => {
+  const q = req.query;
+  if (
+    q["hub.mode"] === "subscribe" &&
+    typeof q["hub.verify_token"] === "string" &&
+    equal(q["hub.verify_token"], env.WA_VERIFY_TOKEN) &&
+    typeof q["hub.challenge"] === "string"
+  )
+    res.type("text").send(q["hub.challenge"]);
+  else res.sendStatus(403);
+});
+webhook.post(
+  "/",
+  express.raw({ type: () => true, limit: "2mb", inflate: false }),
+  async (req, res) => {
+    if (!verify(req.body, req.get("X-Hub-Signature-256"), env.META_APP_SECRET))
+      return void res.sendStatus(401);
+    let input: unknown;
+    try {
+      input = JSON.parse(req.body.toString("utf8"));
+    } catch {
+      return void res.sendStatus(400);
+    }
+    await ingest(input);
+    res.sendStatus(200);
+    void dispatch().catch(() => console.error("Dispatch failed"));
+  },
+);
+
+// Replay only after staff have verified and corrected the identity binding.
+// Keep the original dedup record if validation or processing fails.
+export async function replayConflict(bakery: string, id: string) {
+  return transaction(async (db) => {
+    const b = (
+      await db.query<Bakery>(
+        `SELECT *,to_char(now() AT TIME ZONE timezone,'YYYY-MM-DD') AS today FROM bakeries WHERE id=$1 AND is_active FOR UPDATE`,
+        [bakery],
+      )
+    ).rows[0];
+    if (!b) return false;
+    const conflict = (
+      await db.query(
+        "SELECT message FROM identity_conflicts WHERE bakery_id=$1 AND id=$2 AND dry_run=$3 FOR UPDATE",
+        [bakery, id, env.DRY_RUN],
+      )
+    ).rows[0];
+    if (!conflict) return false;
+    const m = message.parse(conflict.message);
+    if (
+      Date.now() - Number(m.timestamp) * 1000 >= 86400000 &&
+      !/^stop$/i.test(content(m))
+    )
+      return false;
+    const customers = await db.query(
+      "SELECT id FROM customers WHERE bakery_id=$1 AND (wa_phone=$2 OR bsuid=$3) FOR UPDATE",
+      [bakery, m.from, m.from_user_id],
+    );
+    if (customers.rowCount !== 1) return false;
+    await db.query(
+      "DELETE FROM webhook_events WHERE bakery_id=$1 AND wamid=$2",
+      [bakery, m.id],
+    );
+    await receive(db, b, m);
+    await db.query("DELETE FROM identity_conflicts WHERE id=$1", [id]);
+    return true;
+  });
+}
