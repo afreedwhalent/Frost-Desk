@@ -1,3 +1,4 @@
+import { migrate } from "./schema.js";
 import express from "express";
 import { z } from "zod";
 import { env } from "./config/env.js";
@@ -26,7 +27,24 @@ const errors: express.ErrorRequestHandler = (err, _req, res, _next) => {
 };
 app.use(errors);
 if (env.NODE_ENV !== "test") {
-  await pool.query("SELECT dry_run FROM webhook_inbox LIMIT 1");
+  try {
+    if (process.env.RENDER === "true") await migrate();
+    await pool.query(
+      "SELECT lease,available_at FROM outbound_messages LIMIT 0",
+    );
+  } catch (error) {
+    const code =
+      error instanceof Error && "code" in error
+        ? String(error.code)
+        : "unknown";
+    console.error(
+      "Database startup failed",
+      code,
+      "Check DATABASE_URL, TLS, network access and migration permissions.",
+    );
+    await pool.end();
+    process.exit(1);
+  }
   const server = app.listen(env.PORT, () =>
     console.info("Frost Desk", env.PORT, { dryRun: env.DRY_RUN }),
   );

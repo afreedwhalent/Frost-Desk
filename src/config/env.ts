@@ -8,7 +8,7 @@ const prices = z
     z.int().min(100).max(100000),
   )
   .refine((v) => Object.keys(v).length >= 1 && Object.keys(v).length <= 10);
-export const env = z
+const schema = z
   .object({
     NODE_ENV: z
       .enum(["development", "production", "test"])
@@ -51,6 +51,50 @@ export const env = z
         v.WA_VERIFY_TOKEN,
         v.META_APP_SECRET,
       ]).size === 4,
-    "Use independent credentials",
-  )
-  .parse(process.env);
+    "ADMIN_API_KEY, CRON_SECRET, WA_VERIFY_TOKEN and META_APP_SECRET must be distinct",
+  );
+export function readConfig(source: NodeJS.ProcessEnv) {
+  const values: NodeJS.ProcessEnv = {};
+  for (const name of Object.keys(schema.shape)) {
+    let value = source[name]?.trim();
+    if (
+      value &&
+      value.length >= 2 &&
+      (value.startsWith("'") || value.startsWith('"')) &&
+      value.endsWith(value[0])
+    )
+      value = value.slice(1, -1).trim();
+    if (value && ["DRY_RUN", "CRON_ENABLED", "NODE_ENV"].includes(name))
+      value = value.toLowerCase();
+    if (value && name === "WA_API_VERSION" && /^\d+\.\d+$/.test(value))
+      value = "v" + value;
+    if (value) values[name] = value;
+  }
+  if (source.RENDER === "true") values.NODE_ENV = "production";
+  const parsed = schema.safeParse(values);
+  if (!parsed.success) {
+    const hints: Record<string, string> = {
+      DATABASE_URL: "use a PostgreSQL connection URI",
+      PRICES_INR: "use a JSON object of flavor names and integer prices per kg",
+      DRY_RUN: "use true or false",
+      CRON_ENABLED: "use true or false",
+      WA_API_VERSION: "use v27.0 or newer",
+      PORT: "use an integer from 1 to 65535",
+      NODE_ENV: "use production, development or test",
+    };
+    const issues = parsed.error.issues.map((i) => {
+      const field = i.path[0];
+      return field
+        ? String(field) +
+            " (" +
+            (hints[String(field)] ?? "required, minimum 16 characters") +
+            ")"
+        : i.message;
+    });
+    throw new Error(
+      "Frost Desk configuration error: " + [...new Set(issues)].join("; "),
+    );
+  }
+  return parsed.data;
+}
+export const env = readConfig(process.env);

@@ -1,6 +1,5 @@
 import { test, expect, afterAll, vi } from "vitest";
 import { createHmac, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { once } from "node:events";
 import type { Server } from "node:http";
 import { Pool } from "pg";
@@ -66,9 +65,8 @@ test.skipIf(!url)(
     expect((await db.query("select current_schema() AS s")).rows[0].s).toBe(
       schema,
     );
-    await db.query(await readFile("migrations/001_init.sql", "utf8"));
-    await db.query(await readFile("migrations/002_inbox.sql", "utf8"));
-    await db.query(await readFile("migrations/003_recovery.sql", "utf8"));
+    const { migrate } = await import("../src/schema.js");
+    await Promise.all([migrate(), migrate()]);
     const { app } = await import("../src/index.js");
     const { schedule } = await import("../src/jobs/reviewAndCelebration.js");
     const { drain, send, retryable } =
