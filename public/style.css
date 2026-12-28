@@ -98,3 +98,31 @@ article label {
   display: block;
   margin-top: 14px;
 }
+.policy,
+footer {
+  width: 88%;
+  max-width: 44rem;
+  margin: 2.5rem auto;
+  overflow-wrap: anywhere;
+}
+.policy h2 {
+  margin: 2rem 0 0.6rem;
+}
+.policy li {
+  margin-bottom: 0.75rem;
+}
+a {
+  color: #84294c;
+  text-underline-offset: 0.2em;
+}
+header a {
+  color: white;
+}
+footer {
+  border-top: 1px solid #ccbbb8;
+  padding-top: 1rem;
+}
+footer nav {
+  justify-content: center;
+  gap: 1rem;
+}

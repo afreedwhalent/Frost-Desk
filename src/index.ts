@@ -41,7 +41,7 @@ const limit = (max: number) =>
   });
 app.use(["/admin", "/shop", "/cron"], limit(180));
 app.use("/webhook", limit(1200), webhook);
-app.use(express.static("public", { dotfiles: "deny" }));
+app.use(express.static("public", { dotfiles: "deny", extensions: ["html"] }));
 app.use(express.json({ limit: "2mb" }));
 app.use("/shop", shop);
 app.use("/admin", admin);

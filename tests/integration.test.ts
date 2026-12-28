@@ -140,6 +140,14 @@ test.skipIf(!url)(
     expect((await db.query("SELECT * FROM customers")).rowCount).toBe(2);
     const orders = await db.query("SELECT * FROM orders");
     expect(orders.rowCount).toBe(1);
+    for (const path of ["/privacy", "/terms", "/data-deletion"]) {
+      const page = await fetch(base + path, { redirect: "error" });
+      expect(page.status).toBe(200);
+      expect(page.headers.get("content-type")).toContain("text/html");
+      const html = await page.text();
+      expect(html).toContain("mailto:");
+      expect(html).toContain("Frost Desk");
+    }
     const dashboard = await fetch(base + "/");
     expect(dashboard.ok).toBe(true);
     expect(dashboard.headers.get("content-security-policy")).toContain(
