@@ -1,4 +1,4 @@
-import { failureFor } from "./demo.js";
+import { demoAccountIssue, failureFor } from "./demo.js";
 import { queueDemoCheck } from "./demoCheck.js";
 import { createHash, randomBytes } from "node:crypto";
 import { Router, type RequestHandler } from "express";
@@ -268,6 +268,7 @@ shop.get("/orders", async (req, res) => {
       ).rows[0]
     : undefined;
   res.json({
+    accountIssue: env.DEMO_MODE ? demoAccountIssue : undefined,
     latest: latest ? { ...latest, detail: failureFor(latest.id) } : undefined,
     name: a.name,
     role: a.role,

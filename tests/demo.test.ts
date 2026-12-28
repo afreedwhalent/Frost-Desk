@@ -196,3 +196,24 @@ test.skipIf(!url)(
   },
   20000,
 );
+test("account health advice removes provider links and account identifiers", async () => {
+  for (const key of [
+    "META_APP_SECRET",
+    "ADMIN_API_KEY",
+    "CRON_SECRET",
+    "WA_VERIFY_TOKEN",
+  ])
+    vi.stubEnv(key, randomUUID());
+  vi.stubEnv("DATABASE_URL", "postgresql://localhost/test");
+  try {
+    const { healthAdvice } = await import("../src/demo.js");
+    expect(
+      healthAdvice({
+        error_description: "Account 12345 restricted",
+        possible_solution: "Visit https://example.com/user",
+      }),
+    ).toBe("Account [hidden] restricted Visit [hidden]");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

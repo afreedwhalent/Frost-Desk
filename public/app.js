@@ -173,9 +173,11 @@ async function load() {
         (last.detail ? " • " + last.detail : "")
       : "";
     if (data.demo)
-      el("notice").textContent = data.paired
-        ? "Send Hi on WhatsApp. Choose Confirm + updates. After simulated payment and delivery, send REVIEW or REMIND in the chat."
-        : "Replies locked. Set DEMO_PHONE in Render to your verified recipient number including country code, digits only.";
+      el("notice").textContent =
+        data.accountIssue ||
+        (data.paired
+          ? "Send Hi on WhatsApp. Choose Confirm + updates. After simulated payment and delivery, send REVIEW or REMIND in the chat."
+          : "Replies locked. Set DEMO_PHONE in Render to your verified recipient number including country code, digits only.");
     el("cards").replaceChildren(
       ...data.orders.map((o) => card(o, data.role, data.demo)),
     );

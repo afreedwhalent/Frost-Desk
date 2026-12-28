@@ -64,6 +64,19 @@ export function rememberFailure(id: string, detail: string) {
 export function failureFor(id?: string) {
   return id && failure?.id === id ? failure.detail : undefined;
 }
+export let demoAccountIssue = "";
+export function healthAdvice(error: {
+  error_description?: unknown;
+  possible_solution?: unknown;
+}) {
+  return [error.error_description, error.possible_solution]
+    .filter((v) => typeof v === "string")
+    .join(" ")
+    .replace(/https?:\/\/\S+|[\w.+-]+@[\w.-]+|[\w-]{32,}|[+\d]+/gi, "[hidden]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 550);
+}
 export async function checkMessagingHealth() {
   try {
     const res = await fetch(
@@ -100,6 +113,31 @@ export async function checkMessagingHealth() {
         ].includes(entity.entity_type)
           ? entity.entity_type
           : "OTHER";
+        if (
+          label === "WABA" &&
+          entity.can_send_message === "BLOCKED" &&
+          Array.isArray(entity.errors)
+        ) {
+          demoAccountIssue =
+            "Meta blocked WhatsApp account messaging. " +
+            entity.errors
+              .slice(0, 3)
+              .map(
+                (err: {
+                  error_code?: unknown;
+                  error_description?: unknown;
+                  possible_solution?: unknown;
+                }) => {
+                  const code = Number.isInteger(err.error_code)
+                    ? err.error_code
+                    : 0;
+                  const advice = healthAdvice(err);
+                  console.warn("Demo WABA guidance", code, advice);
+                  return code + " " + advice;
+                },
+              )
+              .join(" ");
+        }
         console.info(
           "Demo entity",
           label,
