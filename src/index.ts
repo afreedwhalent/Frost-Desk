@@ -1,5 +1,4 @@
-import { queueDemoCheck } from "./demoCheck.js";
-import { checkDemoSender } from "./demo.js";
+import { checkDemoSender, checkMessagingHealth } from "./demo.js";
 import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
 import { shop } from "./operations.js";
@@ -98,11 +97,7 @@ if (env.NODE_ENV !== "test") {
   );
   if (env.DEMO_MODE && env.DEMO_PHONE) {
     void checkDemoSender();
-    if (env.DEMO_CHECK_UNTIL && Date.parse(env.DEMO_CHECK_UNTIL) > Date.now()) {
-      void track(queueDemoCheck(undefined, true))
-        .then((queued) => console.info("Demo diagnostic queued", queued))
-        .catch(() => console.warn("Demo diagnostic unavailable"));
-    }
+    void checkMessagingHealth();
     void pool
       .query(
         `SELECT (SELECT count(*) FROM webhook_events WHERE event_type='message') AS inbound,

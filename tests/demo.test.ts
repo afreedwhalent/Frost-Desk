@@ -147,9 +147,13 @@ test.skipIf(!url)(
           })
         ).status,
       ).toBe(400);
-      const { queueDemoCheck } = await import("../src/demoCheck.js");
-      expect(await queueDemoCheck(undefined, true)).toBe(true);
-      expect(await queueDemoCheck(undefined, true)).toBe(false);
+      const check = async () =>
+        (
+          await (
+            await http(endpoint, { method: "POST", headers, body: "{}" })
+          ).json()
+        ).queued;
+      expect(await check()).toBe(true);
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       const denied = vi.fn(async () =>
         Response.json(
@@ -174,6 +178,9 @@ test.skipIf(!url)(
         "permission",
       );
       expect(JSON.stringify(warn.mock.calls)).not.toContain(phone);
+      const diagnostic = (await (await http(shop, { headers })).json()).latest;
+      expect(diagnostic.detail).toContain("No permission");
+      expect(diagnostic.detail).not.toContain(phone);
       warn.mockRestore();
       expect(
         (await (await http(shop, { headers })).json()).latest.error_code,

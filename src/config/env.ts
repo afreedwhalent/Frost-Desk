@@ -25,7 +25,6 @@ const schema = z
       .default("v27.0"),
     ADMIN_API_KEY: key,
     CRON_SECRET: key,
-    DEMO_CHECK_UNTIL: z.iso.datetime().optional(),
     DEMO_MODE: flag.prefault("false"),
     DEMO_PHONE: z
       .string()

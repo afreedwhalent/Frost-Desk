@@ -49,3 +49,67 @@ export async function checkDemoSender() {
     console.warn("Demo sender lookup unavailable");
   }
 }
+
+// Keep only the latest diagnostic in memory, scoped to its specific send.
+// Never publish provider text in logs or on the public health endpoint.
+let failure: { id: string; detail: string } | undefined;
+export function rememberFailure(id: string, detail: string) {
+  const safe = detail
+    .replace(/https?:\/\/\S+|[\w.+-]+@[\w.-]+|[\w-]{32,}|\d{5,}/gi, "[hidden]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 360);
+  failure = { id, detail: safe };
+}
+export function failureFor(id?: string) {
+  return id && failure?.id === id ? failure.detail : undefined;
+}
+export async function checkMessagingHealth() {
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/${env.WA_API_VERSION}/${demoSender}?fields=health_status`,
+      {
+        headers: { Authorization: "Bearer " + env.WA_TOKEN },
+        redirect: "error",
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    const body = await res.json();
+    const health = body?.health_status;
+    const status = (v: unknown) =>
+      ["AVAILABLE", "LIMITED", "BLOCKED", "PARTIALLY_AVAILABLE"].includes(
+        String(v),
+      )
+        ? String(v)
+        : "UNKNOWN";
+    console.info(
+      "Demo health",
+      res.status,
+      status(health?.can_send_message),
+      Number.isInteger(body?.error?.code) ? body.error.code : 0,
+    );
+    if (Array.isArray(health?.entities))
+      for (const entity of health.entities) {
+        const label = [
+          "PHONE_NUMBER",
+          "WABA",
+          "BUSINESS",
+          "APP",
+          "BUSINESS_ACCOUNT",
+          "WHATSAPP_BUSINESS_ACCOUNT",
+        ].includes(entity.entity_type)
+          ? entity.entity_type
+          : "OTHER";
+        console.info(
+          "Demo entity",
+          label,
+          status(entity.can_send_message),
+          Number.isInteger(entity.errors?.[0]?.error_code)
+            ? entity.errors[0].error_code
+            : 0,
+        );
+      }
+  } catch {
+    console.warn("Demo health unavailable");
+  }
+}

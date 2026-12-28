@@ -1,4 +1,4 @@
-import { permitted } from "../demo.js";
+import { permitted, rememberFailure } from "../demo.js";
 import { z } from "zod";
 
 import { env } from "../config/env.js";
@@ -89,6 +89,7 @@ export async function send(
   phone: string,
   payload: Payload,
   last: Date | null,
+  diagnosticId?: string,
 ): Promise<Result> {
   if (
     env.DEMO_MODE &&
@@ -127,6 +128,22 @@ export async function send(
     }
     const code = failure.safeParse(json).data?.error.code;
     if (env.DEMO_MODE) {
+      const record = z
+        .record(z.string(), z.unknown())
+        .safeParse((json as { error?: unknown } | null)?.error).data;
+      if (diagnosticId && record) {
+        const data = record.error_data as { details?: unknown } | null;
+        const fields = [
+          record.message,
+          record.error_user_title,
+          record.error_user_msg,
+          data?.details,
+        ];
+        rememberFailure(
+          diagnosticId,
+          fields.filter((value) => typeof value === "string").join(" "),
+        );
+      }
       const e = z
         .object({
           error: z.object({
@@ -264,7 +281,12 @@ async function deliver() {
     [row.id, row.lease],
   );
   const result: Result = ready
-    ? await send(row.phone_number_id, row.payload, ready.last_inbound_at)
+    ? await send(
+        row.phone_number_id,
+        row.payload,
+        ready.last_inbound_at,
+        row.id,
+      )
     : { error: "OPTED_OUT" };
   await transaction(async (db) => {
     if (

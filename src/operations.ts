@@ -1,3 +1,4 @@
+import { failureFor } from "./demo.js";
 import { queueDemoCheck } from "./demoCheck.js";
 import { createHash, randomBytes } from "node:crypto";
 import { Router, type RequestHandler } from "express";
@@ -261,13 +262,13 @@ shop.get("/orders", async (req, res) => {
   const latest = env.DEMO_MODE
     ? (
         await pool.query(
-          `SELECT status,delivery_status,error_code FROM outbound_messages WHERE bakery_id=$1 AND payload->>'to'=$2 ORDER BY created_at DESC LIMIT 1`,
+          `SELECT id,status,delivery_status,error_code FROM outbound_messages WHERE bakery_id=$1 AND payload->>'to'=$2 ORDER BY created_at DESC LIMIT 1`,
           [a.bakery, env.DEMO_PHONE],
         )
       ).rows[0]
     : undefined;
   res.json({
-    latest,
+    latest: latest ? { ...latest, detail: failureFor(latest.id) } : undefined,
     name: a.name,
     role: a.role,
     orders,

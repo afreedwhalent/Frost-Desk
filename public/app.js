@@ -169,7 +169,8 @@ async function load() {
       ? "Latest WhatsApp reply • " +
         (last.delivery_status ||
           (last.status === "SENT" ? "Accepted by Meta" : last.status)) +
-        (last.error_code ? " • Error " + last.error_code : "")
+        (last.error_code ? " • Error " + last.error_code : "") +
+        (last.detail ? " • " + last.detail : "")
       : "";
     if (data.demo)
       el("notice").textContent = data.paired
