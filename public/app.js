@@ -7,6 +7,8 @@ function logout() {
   version++;
   token = "";
   offset = 0;
+  el("demoCheck").hidden = true;
+  el("lastSend").textContent = "";
   el("filter").value = "";
   el("cards").replaceChildren();
   el("title").textContent = el("notice").textContent = el("key").value = "";
@@ -20,7 +22,7 @@ async function api(path, body) {
       Authorization: "Bearer " + token,
       "Content-Type": "application/json",
     },
-    method: body ? "PATCH" : "GET",
+    method: path === "demo-check" ? "POST" : body ? "PATCH" : "GET",
     body: JSON.stringify(body),
   });
   if (response.status === 401) throw Error("Check your personal access key.");
@@ -157,6 +159,18 @@ async function load() {
         : data.dryRun
           ? " · Dry run"
           : " · Live");
+    el("demoCheck").hidden = !(
+      data.demo &&
+      data.paired &&
+      data.role === "owner"
+    );
+    const last = data.latest;
+    el("lastSend").textContent = last
+      ? "Latest WhatsApp reply • " +
+        (last.delivery_status ||
+          (last.status === "SENT" ? "Accepted by Meta" : last.status)) +
+        (last.error_code ? " • Error " + last.error_code : "")
+      : "";
     if (data.demo)
       el("notice").textContent = data.paired
         ? "Send Hi on WhatsApp. Choose Confirm + updates. After simulated payment and delivery, send REVIEW or REMIND in the chat."
@@ -180,6 +194,22 @@ el("login").onsubmit = (e) => {
   token = el("key").value.trim();
   el("key").value = "";
   load();
+};
+el("demoCheck").onclick = async () => {
+  const current = version;
+  el("demoCheck").disabled = true;
+  try {
+    const result = await api("demo-check", {});
+    if (current === version)
+      el("lastSend").textContent = result.queued
+        ? "Test queued. Refresh in a few seconds for the result."
+        : "Send HELP from your test phone within the last 24 hours. Allow one minute between checks.";
+  } catch {
+    if (current === version)
+      el("lastSend").textContent = "Could not queue the test. Sign in again.";
+  } finally {
+    el("demoCheck").disabled = false;
+  }
 };
 el("out").onclick = logout;
 el("refresh").onclick = load;

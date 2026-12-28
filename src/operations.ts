@@ -1,3 +1,4 @@
+import { queueDemoCheck } from "./demoCheck.js";
 import { createHash, randomBytes } from "node:crypto";
 import { Router, type RequestHandler } from "express";
 import { z } from "zod";
@@ -232,6 +233,13 @@ shop.use(async (req, res, next) => {
   res.locals.actor = a;
   next();
 });
+if (env.DEMO_MODE)
+  shop.post("/demo-check", async (req, res) => {
+    const a = res.locals.actor;
+    if (a.role !== "owner") return void res.sendStatus(403);
+    z.strictObject({}).parse(req.body);
+    res.json({ queued: await queueDemoCheck(a.bakery) });
+  });
 shop.patch("/orders/:id/status", changeOrder);
 shop.get("/orders", async (req, res) => {
   const q = z
@@ -250,7 +258,16 @@ shop.get("/orders", async (req, res) => {
       [a.bakery, q.status, q.offset],
     )
   ).rows;
+  const latest = env.DEMO_MODE
+    ? (
+        await pool.query(
+          `SELECT status,delivery_status,error_code FROM outbound_messages WHERE bakery_id=$1 AND payload->>'to'=$2 ORDER BY created_at DESC LIMIT 1`,
+          [a.bakery, env.DEMO_PHONE],
+        )
+      ).rows[0]
+    : undefined;
   res.json({
+    latest,
     name: a.name,
     role: a.role,
     orders,

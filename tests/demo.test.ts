@@ -136,6 +136,48 @@ test.skipIf(!url)(
             c.type !== "template",
         ),
       ).toBe(true);
+      const endpoint = "http://127.0.0.1:" + addr.port + "/shop/demo-check";
+      expect((await http(endpoint, { method: "POST" })).status).toBe(401);
+      expect(
+        (
+          await http(endpoint, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ to: "912222222222" }),
+          })
+        ).status,
+      ).toBe(400);
+      const { queueDemoCheck } = await import("../src/demoCheck.js");
+      expect(await queueDemoCheck(undefined, true)).toBe(true);
+      expect(await queueDemoCheck(undefined, true)).toBe(false);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const denied = vi.fn(async () =>
+        Response.json(
+          {
+            error: {
+              code: 10,
+              error_subcode: 123,
+              message: "No permission " + phone,
+            },
+          },
+          { status: 403 },
+        ),
+      );
+      vi.stubGlobal("fetch", denied);
+      await dispatch();
+      expect(denied).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        "Demo rejection",
+        403,
+        10,
+        123,
+        "permission",
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(phone);
+      warn.mockRestore();
+      expect(
+        (await (await http(shop, { headers })).json()).latest.error_code,
+      ).toBe("10");
     } finally {
       server.close();
       vi.unstubAllGlobals();

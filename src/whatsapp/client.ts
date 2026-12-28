@@ -74,7 +74,7 @@ export async function enqueue(
   );
   return result.rowCount === 1;
 }
-const permanent = new Set([190, 131047, 132001, 131049, 131066]);
+const permanent = new Set([10, 190, 131047, 132001, 131049, 131066]);
 export function retryable(http: number, code?: number) {
   return (
     !permanent.has(code ?? 0) && (http === 429 || (http >= 500 && http < 600))
@@ -126,6 +126,45 @@ export async function send(
         : { error: "UNKNOWN_RESPONSE" };
     }
     const code = failure.safeParse(json).data?.error.code;
+    if (env.DEMO_MODE) {
+      const e = z
+        .object({
+          error: z.object({
+            error_subcode: z.int().optional(),
+            message: z.string().optional(),
+            error_data: z.object({ details: z.string().optional() }).optional(),
+          }),
+        })
+        .safeParse(json).data?.error;
+      const details = [e?.message, e?.error_data?.details].join(" ");
+      const reasons: [RegExp, string][] = [
+        [/appsecret.proof/i, "app-secret-proof"],
+        [/allow.?list|recipient.*list|test recipient/i, "recipient-list"],
+        [/test (phone|number|account)|test waba/i, "test-account"],
+        [
+          /business verification|verify your business/i,
+          "business-verification",
+        ],
+        [/app review|advanced access/i, "app-review"],
+        [/whatsapp_business_messaging/i, "messaging-permission"],
+        [/payment|billing/i, "billing"],
+        [/restricted|disabled|blocked|suspended/i, "restriction"],
+        [/access token/i, "token"],
+        [/register/i, "registration"],
+        [/permission/i, "permission"],
+      ];
+      // Do not log Graph's free-form response: it can contain personal data.
+      const reason =
+        reasons.find(([pattern]) => pattern.test(details))?.[1] ??
+        "unspecified";
+      console.warn(
+        "Demo rejection",
+        res.status,
+        code ?? 0,
+        e?.error_subcode ?? 0,
+        reason,
+      );
+    }
     return {
       error: String(code ?? res.status),
       transient: retryable(res.status, code) || undefined,
@@ -155,6 +194,7 @@ type Work = {
   phone_number_id: string;
   payload: Payload;
   last_inbound_at: Date | null;
+  idempotency_key: string;
 };
 export function retryDelay(attempt: number) {
   return Math.min(30000, 1000 * 2 ** attempt * (0.5 + Math.random()));
@@ -237,7 +277,10 @@ async function deliver() {
     )
       return;
     if ("id" in result) return complete(db, row.id, result.id);
-    const retry = result.transient === true && row.attempts < 5;
+    const retry =
+      !row.idempotency_key.includes(":demo-check:") &&
+      result.transient === true &&
+      row.attempts < 5;
     await db.query(
       `UPDATE outbound_messages SET status=CASE WHEN $2 THEN 'PENDING' ELSE 'FAILED' END,
  lease=NULL,claimed_at=NULL,started_at=NULL,error_code=$3,available_at=now()+$4*interval '1 millisecond'
