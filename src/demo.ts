@@ -26,3 +26,26 @@ export async function provisionDemo(db: DB) {
     [bakery.id, hash],
   );
 }
+
+// Only fixed labels and numeric provider codes may enter diagnostic logs.
+export async function checkDemoSender() {
+  try {
+    const response = await fetch(
+      `https://graph.facebook.com/${env.WA_API_VERSION}/${demoSender}?fields=id`,
+      {
+        headers: { Authorization: "Bearer " + env.WA_TOKEN },
+        redirect: "error",
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    const result = await response.json();
+    console.info(
+      "Demo sender lookup",
+      response.ok && result?.id === demoSender ? "verified" : "unverified",
+      response.status,
+      Number.isInteger(result?.error?.code) ? result.error.code : 0,
+    );
+  } catch {
+    console.warn("Demo sender lookup unavailable");
+  }
+}

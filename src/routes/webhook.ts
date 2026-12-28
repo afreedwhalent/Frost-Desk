@@ -434,12 +434,32 @@ export async function ingest(input: unknown) {
       const v = change.safeParse(c.value);
       if (c.field === "messages" && v.success) {
         if (env.DEMO_MODE) {
-          if (!env.DEMO_PHONE || v.data.metadata.phone_number_id !== demoSender)
+          if (
+            !env.DEMO_PHONE ||
+            v.data.metadata.phone_number_id !== demoSender
+          ) {
+            console.warn(
+              "Demo webhook",
+              env.DEMO_PHONE ? "sender ID mismatch" : "locked",
+            );
             return [];
+          }
           v.data.contacts = [];
-          v.data.messages = v.data.messages.filter((item) =>
-            permitted(demoSender, message.safeParse(item).data?.from),
-          );
+          v.data.messages = v.data.messages.filter((item) => {
+            const m = message.safeParse(item);
+            const allowed = permitted(demoSender, m.data?.from);
+            console.info(
+              "Demo webhook",
+              allowed
+                ? "accepted"
+                : !m.success
+                  ? "unsupported payload"
+                  : !m.data.from
+                    ? "phone absent"
+                    : "recipient mismatch",
+            );
+            return allowed;
+          });
           if (!v.data.messages.length && !v.data.statuses.length) return [];
         }
         return [v.data];
@@ -505,6 +525,17 @@ async function consume() {
             continue;
           }
           const { id, status: state, timestamp } = s.data;
+          if (env.DEMO_MODE) {
+            const code = (item as { errors?: { code?: number }[] }).errors?.[0]
+              ?.code;
+            console.info(
+              "Demo receipt",
+              ["sent", "read", "failed", "delivered"].includes(state)
+                ? state
+                : "other",
+              Number.isInteger(code) ? code : 0,
+            );
+          }
           const saved = await db.query(
             "INSERT INTO webhook_events(bakery_id,event_type,status_key) VALUES($1,'status',$2) ON CONFLICT DO NOTHING",
             [b.id, JSON.stringify([id, state, timestamp])],
@@ -556,8 +587,12 @@ webhook.post(
   "/",
   express.raw({ type: () => true, limit: "2mb", inflate: false }),
   async (req, res) => {
-    if (!verify(req.body, req.get("X-Hub-Signature-256"), env.META_APP_SECRET))
+    if (
+      !verify(req.body, req.get("X-Hub-Signature-256"), env.META_APP_SECRET)
+    ) {
+      if (env.DEMO_MODE) console.warn("Demo webhook invalid signature");
       return void res.sendStatus(401);
+    }
     let input: unknown;
     try {
       input = JSON.parse(req.body.toString("utf8"));

@@ -1,3 +1,4 @@
+import { checkDemoSender } from "./demo.js";
 import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
 import { shop } from "./operations.js";
@@ -94,6 +95,23 @@ if (env.NODE_ENV !== "test") {
       paired: Boolean(env.DEMO_PHONE),
     }),
   );
+  if (env.DEMO_MODE && env.DEMO_PHONE) {
+    void checkDemoSender();
+    void pool
+      .query(
+        `SELECT (SELECT count(*) FROM webhook_events WHERE event_type='message') AS inbound,
+     count(*) AS replies, count(*) FILTER(WHERE status='FAILED' OR delivery_status='failed') AS failures FROM outbound_messages`,
+      )
+      .then(({ rows }) =>
+        console.info(
+          "Demo totals",
+          rows[0].inbound,
+          rows[0].replies,
+          rows[0].failures,
+        ),
+      )
+      .catch(() => console.warn("Demo totals unavailable"));
+  }
   const tasks = env.CRON_ENABLED ? register() : [];
   let running = false,
     closing = false;
